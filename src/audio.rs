@@ -140,8 +140,8 @@ impl Mixer {
                 f.seek(SeekFrom::Start(c.start * 8))?;
                 let bytes = &mut self.buf[..c.len as usize * 8];
                 f.read_exact(bytes)?;
-                for s in bytes.chunks_exact(4) {
-                    out[i] += t.gain * f32::from_le_bytes(s.try_into().unwrap());
+                for s in bytes.as_chunks::<4>().0.iter() {
+                    out[i] += t.gain * f32::from_le_bytes(*s);
                     i += 1;
                 }
             }

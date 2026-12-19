@@ -9,7 +9,7 @@ pub struct View {
 }
 fn spectrum(samples: &[f32]) -> [u8; 64] {
     let mut x = [(0f32, 0f32); 256];
-    for (i, v) in samples.chunks_exact(2).take(256).enumerate() {
+    for (i, v) in samples.as_chunks::<2>().0.iter().take(256).enumerate() {
         let window = 0.5 - 0.5 * (i as f32 * std::f32::consts::TAU / 256.).cos();
         x[(i as u8).reverse_bits() as usize].0 = (v[0] + v[1]) * window * 0.5;
     }
@@ -53,7 +53,7 @@ pub fn analyze(
             }
             let pos = m.pos;
             let n = m.read(&mut buf)?;
-            for (i, p) in buf[..n * 2].chunks_exact(2).enumerate() {
+            for (i, p) in buf[..n * 2].as_chunks::<2>().0.iter().enumerate() {
                 let peak = &mut v.overview[((pos + i as u64) * 2048 / m.end) as usize];
                 for j in 0..2 {
                     peak[j] = peak[j].max(p[j].abs());
@@ -89,7 +89,7 @@ pub fn analyze(
                 v.spectrum.push(spectrum(&s));
                 first = false;
             }
-            for p in buf[..2 * n].chunks_exact(2) {
+            for p in buf[..2 * n].as_chunks::<2>().0.iter() {
                 for j in 0..2 {
                     peak[j] = peak[j].max(p[j].abs());
                 }

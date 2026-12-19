@@ -176,6 +176,11 @@ pub fn stream(input: bool, p: Project, state: &Transport) -> R<Option<Track>> {
     }
     if let Some(mut f) = file {
         f.flush()?;
+        drop(f);
+        if path.metadata()?.len() == 0 {
+            std::fs::remove_file(path)?;
+            return Err(io::Error::other("No microphone samples received"));
+        }
         Ok(Some(Track::new(path, "Recording".into())?))
     } else {
         Ok(None)

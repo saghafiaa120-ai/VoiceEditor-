@@ -121,7 +121,9 @@ mod tests {
                 mix.pos = 12000;
                 mix.read(&mut buf)?;
                 let crossings = buf
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|p| p[0])
                     .collect::<Vec<_>>()
                     .windows(2)

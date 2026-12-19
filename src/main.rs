@@ -9,3 +9,5 @@ mod window;
 fn main() {
     window::run_app()
 }
+#[cfg(test)]
+mod tests;
