@@ -218,6 +218,33 @@ impl Canvas {
         self.rect(l, y - 2, a, 5, 5, 0xa575ff);
         self.rect(l + a - 6, y - 6, 13, 13, 13, 0xc3cfff);
     }
+    // Update only the transport, meters and playhead between full paints.
+    pub fn transport(&mut self, e: &Editor, w: i32, h: i32) -> Option<i32> {
+        let x = 56 + 11 * ((w - 427) / 11).clamp(39, 59);
+        self.rect(x, 64, 142, 46, 16, self.bg);
+        self.label(x, 64, 142, 46, &time(e.pos()), 19, self.txt, false);
+        let height = h - 406;
+        for j in 0..2 {
+            let x = w - 90 + j * 21;
+            self.rect(x, 220, 13, height, 0, self.bg);
+            let start = (-20. * e.meters[j as usize].log10()).clamp(0., 60.) as i32;
+            for (a, b, c) in [(0, 3, 0xff454c), (3, 12, 0xffd631), (12, 60, 0x29da89)] {
+                let y = start.max(a) * height / 60;
+                self.rect(x, 220 + y, 13, b * height / 60 - y, 0, c);
+            }
+        }
+        let pos = e.pos();
+        if pos < e.start || pos > e.start + e.span || e.span == 0 || e.fx.is_some() {
+            return None;
+        }
+        let left = if w < 1180 { 218 } else { 258 };
+        let x = left + ((pos - e.start) * (w - 126 - left).max(0) as u64 / e.span) as i32;
+        self.rect(x, 220, 2, height + 10, 0, 0xc653ff);
+        for i in 0..9 {
+            self.rect(x - 8 + i, 210 + i, 18 - i * 2, 1, 0, 0xc653ff);
+        }
+        Some(x)
+    }
     pub fn draw(&mut self, e: &Editor, w: i32, h: i32, icon: HICON) {
         let tr = |en, fa| e.tr(en, fa);
         let l = if w < 1180 { 205 } else { 245 };
@@ -509,7 +536,7 @@ impl Canvas {
                 self.rect(x - 4, top - 5, 9, 12, 5, 0xddecff)
             }
         }
-        if e.pos() >= e.start && e.pos() <= e.start + n {
+        if !e.playing && e.pos() >= e.start && e.pos() <= e.start + n {
             let x = px(e.pos());
             self.rect(x, top, 2, ht, 0, 0xc653ff);
             for i in 0..9 {

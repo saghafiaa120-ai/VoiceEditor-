@@ -19,8 +19,22 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
+struct Backdrop {
+    bitmap: HBITMAP,
+    w: i32,
+    height: i32,
+    cursor: Option<i32>,
+}
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.bitmap);
+        }
+    }
+}
 #[derive(Default)]
 struct App {
+    backdrop: Option<Backdrop>,
     e: Editor,
     hits: Vec<Hit>,
     hover: Option<Act>,
@@ -175,7 +189,18 @@ impl App {
             self.hits = std::mem::take(&mut c.hits);
             BitBlt(dc, 0, 0, w, height, mem, 0, 0, SRCCOPY);
             SelectObject(mem, old);
-            DeleteObject(bmp);
+            if self.e.playing && !bmp.is_null() && print.is_null() {
+                let cursor = Canvas::new(dc, None, self.e.light).transport(&self.e, w, height);
+                self.backdrop = Some(Backdrop {
+                    bitmap: bmp,
+                    w,
+                    height,
+                    cursor,
+                });
+            } else {
+                self.backdrop = None;
+                DeleteObject(bmp);
+            }
             DeleteDC(mem);
         }
         if print.is_null() {
@@ -195,7 +220,34 @@ impl App {
                 return Some(0);
             }
             WM_TIMER => {
+                let active = self.e.playing && !self.e.analyzing;
                 let dirty = self.e.poll();
+                if active && self.e.playing && !self.closing && IsIconic(h) == 0 {
+                    if let Some(bg) = self.backdrop.as_mut() {
+                        let dc = GetDC(h);
+                        if let Some(x) = bg.cursor {
+                            let mem = CreateCompatibleDC(dc);
+                            let old = SelectObject(mem, bg.bitmap);
+                            BitBlt(
+                                dc,
+                                x - 9,
+                                209,
+                                21,
+                                bg.height - 383,
+                                mem,
+                                x - 9,
+                                209,
+                                SRCCOPY,
+                            );
+                            SelectObject(mem, old);
+                            DeleteDC(mem);
+                        }
+                        bg.cursor =
+                            Canvas::new(dc, None, self.e.light).transport(&self.e, bg.w, bg.height);
+                        ReleaseDC(h, dc);
+                        return Some(0);
+                    }
+                }
                 if self.closing && self.e.playing {
                     self.e.state.stop.store(true, Relaxed);
                 }
