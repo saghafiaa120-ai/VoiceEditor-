@@ -1,7 +1,11 @@
-mod audio;
-mod fx;
-fn main() {}
+#![windows_subsystem = "windows"]
 mod analysis;
+mod audio;
 mod device;
 mod editor;
+mod fx;
 mod ui;
+mod window;
+fn main() {
+    window::run_app()
+}
