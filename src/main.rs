@@ -3,3 +3,4 @@ mod fx;
 fn main() {}
 mod analysis;
 mod device;
+mod editor;

@@ -1,0 +1,515 @@
+use crate::{analysis::*, audio::*, device::*, fx};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::Ordering::Relaxed,
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+    thread,
+};
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Listen,
+    Open,
+    Save,
+    Load,
+    Clear,
+    Export,
+    Mix,
+    Play,
+    Pause,
+    Stop,
+    Record,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    Undo,
+    Redo,
+    All,
+    Close,
+    Join,
+    In,
+    Out,
+    Fit,
+    Spec,
+    Theme,
+    Lang,
+    Help,
+    Wave,
+    Overview,
+    Volume,
+    Level,
+    Gain,
+    Offset(i32),
+    Mute,
+    Track(usize),
+    Effect(usize),
+    Preview,
+    Apply,
+    Cancel,
+    Menu(usize),
+    Eq(usize),
+    Scroll(i32),
+    Files(i32),
+    Whole,
+}
+use Act::*;
+enum Event {
+    Added(Project),
+    Loaded(Project),
+    EffectDone(crate::audio::Track, bool),
+    Saved,
+    Ended(Option<crate::audio::Track>),
+}
+type Output = R<Event>;
+pub struct Editor {
+    pub p: Project,
+    pub idx: usize,
+    pub a: u64,
+    pub b: u64,
+    pub cursor: u64,
+    pub start: u64,
+    pub span: u64,
+    pub spec: bool,
+    pub light: bool,
+    pub fa: bool,
+    pub view: View,
+    pub analyzing: bool,
+    pub fx: Option<usize>,
+    pub level: u32,
+    pub eq: [i32; 3],
+    pub whole: bool,
+    pub scroll: usize,
+    pub files: usize,
+    pub playing: bool,
+    pub recording: bool,
+    pub busy: bool,
+    pub state: Arc<Transport>,
+    pub status: String,
+    pub base: u64,
+    pub mix: bool,
+    undo: Vec<(Project, usize)>,
+    redo: Vec<(Project, usize)>,
+    clip: Vec<Clip>,
+    send: Sender<Output>,
+    recv: Receiver<Output>,
+    analysis: Receiver<R<View>>,
+    preview: Option<Temp>,
+}
+impl Default for Editor {
+    fn default() -> Self {
+        let (send, recv) = mpsc::channel();
+        Self {
+            p: vec![],
+            idx: 0,
+            a: 0,
+            b: 0,
+            cursor: 0,
+            start: 0,
+            span: 0,
+            spec: false,
+            light: false,
+            fa: false,
+            view: View::default(),
+            analyzing: false,
+            fx: None,
+            level: 60,
+            eq: [6, -2, 3],
+            whole: false,
+            scroll: 0,
+            files: 0,
+            playing: false,
+            recording: false,
+            busy: false,
+            state: Arc::default(),
+            status: String::new(),
+            base: 0,
+            mix: false,
+            undo: vec![],
+            redo: vec![],
+            clip: vec![],
+            send,
+            recv,
+            analysis: mpsc::channel().1,
+            preview: None,
+        }
+    }
+}
+impl Editor {
+    pub fn tr<'a>(&self, en: &'a str, fa: &'a str) -> &'a str {
+        if self.fa {
+            fa
+        } else {
+            en
+        }
+    }
+    pub fn len(&self) -> u64 {
+        self.p.get(self.idx).map_or(0, crate::audio::Track::len)
+    }
+    pub fn range(&self) -> (u64, u64) {
+        if self.a == self.b || self.whole && self.fx.is_some() {
+            (0, self.len())
+        } else {
+            (self.a, self.b)
+        }
+    }
+    pub fn pos(&self) -> u64 {
+        if self.playing {
+            self.base + self.state.frame.load(Relaxed)
+        } else {
+            self.cursor
+        }
+    }
+    pub fn refresh(&mut self, reset: bool) {
+        let id = GENERATION.fetch_add(1, Relaxed) + 1;
+        if reset {
+            self.view = View::default();
+            self.start = 0;
+            self.span = self.len();
+            self.a = 0;
+            self.b = 0;
+            self.cursor = 0;
+            self.files = self.idx.saturating_sub(2);
+            self.fx = None;
+        }
+        self.analyzing = self.len() > 0;
+        if self.analyzing {
+            let (tx, rx) = mpsc::channel();
+            self.analysis = rx;
+            let (t, start, span, spec, overview) = (
+                self.p[self.idx].clone(),
+                self.start,
+                self.span,
+                self.spec,
+                self.view.overview.clone(),
+            );
+            thread::spawn(move || {
+                let _ = tx.send(analyze(t, start, span, spec, id, overview));
+            });
+        }
+    }
+    fn remember(&mut self) {
+        self.undo.push((self.p.clone(), self.idx));
+        if self.undo.len() > 60 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    fn changed(&mut self, reset: bool) {
+        self.idx = self.idx.min(self.p.len().saturating_sub(1));
+        if reset {
+            self.refresh(true)
+        }
+        if let Err(e) = save(&self.p, &dir().join("autosave.ve")) {
+            self.status = e.to_string()
+        }
+    }
+    fn job(&mut self, f: impl FnOnce() -> Output + Send + 'static) {
+        self.busy = true;
+        let tx = self.send.clone();
+        thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+    }
+    pub fn open(&mut self, paths: Vec<PathBuf>) {
+        if self.busy || self.playing || paths.is_empty() {
+            return;
+        }
+        self.job(move || {
+            if paths.len() == 1 && paths[0].extension().is_some_and(|s| s == "ve") {
+                load(&paths[0]).map(Event::Loaded)
+            } else {
+                paths
+                    .iter()
+                    .map(|p| import(p))
+                    .collect::<R<_>>()
+                    .map(Event::Added)
+            }
+        })
+    }
+    pub fn poll(&mut self) -> bool {
+        let mut dirty = self.playing;
+        if self.analyzing {
+            if let Ok(r) = self.analysis.try_recv() {
+                self.analyzing = false;
+                dirty = true;
+                match r {
+                    Ok(v) => self.view = v,
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+        }
+        if let Ok(result) = self.recv.try_recv() {
+            dirty = true;
+            self.busy = false;
+            self.playing = false;
+            self.recording = false;
+            self.preview = None;
+            match result {
+                Err(e) => self.status = e.to_string(),
+                Ok(Event::Saved) => self.status = self.tr("Saved", "ذخیره شد").into(),
+                Ok(Event::Ended(None)) => {
+                    if !self.mix {
+                        self.cursor = (self.base + self.state.frame.load(Relaxed)).min(self.len());
+                        if self.cursor == self.len() {
+                            self.cursor = 0
+                        }
+                    }
+                }
+                Ok(Event::Ended(Some(t))) => self.add(vec![t]),
+                Ok(Event::Added(p)) => self.add(p),
+                Ok(Event::Loaded(p)) => {
+                    self.remember();
+                    self.p = p;
+                    self.idx = 0;
+                    self.changed(true)
+                }
+                Ok(Event::EffectDone(t, true)) => {
+                    self.preview = Some(Temp(t.clips[0].path.clone()));
+                    self.play(vec![t], false, self.range().0, false)
+                }
+                Ok(Event::EffectDone(t, false)) => {
+                    let (a, b) = self.range();
+                    self.replace(a, b, &t.clips)
+                }
+            }
+        }
+        dirty
+    }
+    fn add(&mut self, p: Project) {
+        self.remember();
+        self.p.extend(p);
+        self.idx = self.p.len() - 1;
+        self.changed(true)
+    }
+    fn replace(&mut self, a: u64, b: u64, c: &[Clip]) {
+        self.remember();
+        self.p[self.idx].splice(a, b, c);
+        self.changed(true);
+        self.a = a;
+        self.b = a + c.iter().map(|s| s.len).sum::<u64>();
+        self.cursor = a;
+    }
+    fn play(&mut self, p: Project, input: bool, base: u64, mix: bool) {
+        self.base = base;
+        self.mix = mix;
+        let s = Arc::new(Transport::default());
+        s.volume.store(self.state.volume.load(Relaxed), Relaxed);
+        self.state = s.clone();
+        self.playing = true;
+        self.recording = input;
+        let tx = self.send.clone();
+        thread::spawn(move || {
+            let _ = tx.send(stream(input, p, &s).map(Event::Ended));
+        });
+    }
+    pub fn act(&mut self, act: Act, path: Option<PathBuf>) {
+        self.status.clear();
+        if self.busy {
+            return;
+        }
+        if self.playing {
+            match act {
+                Stop => self.state.stop.store(true, Relaxed),
+                Pause if !self.recording => {
+                    self.state.pause.fetch_xor(true, Relaxed);
+                }
+                Play if !self.recording => self.state.pause.store(false, Relaxed),
+                _ => (),
+            }
+            return;
+        }
+        let i = self.idx;
+        let (a, b) = (self.a, self.b);
+        match act {
+            Open | Load => {
+                if let Some(p) = path {
+                    self.open(vec![p])
+                }
+            }
+            Save | Export | Mix => {
+                if let Some(path) = path {
+                    let p = if act == Export {
+                        if self.p.is_empty() {
+                            return;
+                        }
+                        vec![self.p[i].region(0, self.len())]
+                    } else {
+                        self.p.clone()
+                    };
+                    self.job(move || {
+                        if act == Save {
+                            save(&p, &path)?
+                        } else {
+                            export(p, &path)?
+                        }
+                        Ok(Event::Saved)
+                    })
+                }
+            }
+            Record => self.play(vec![], true, 0, false),
+            Undo | Redo => {
+                let (from, to) = if act == Undo {
+                    (&mut self.undo, &mut self.redo)
+                } else {
+                    (&mut self.redo, &mut self.undo)
+                };
+                if let Some((p, i)) = from.pop() {
+                    to.push((std::mem::replace(&mut self.p, p), self.idx));
+                    self.idx = i;
+                    self.changed(true)
+                }
+            }
+            Theme | Lang => {
+                if act == Theme {
+                    self.light = !self.light
+                } else {
+                    self.fa = !self.fa
+                }
+                let _ = std::fs::write(dir().join("settings"), [self.light as u8, self.fa as u8]);
+            }
+            Scroll(d) => {
+                self.scroll = self
+                    .scroll
+                    .saturating_add_signed(d as isize)
+                    .min(fx::NAMES.len() - 1)
+            }
+            Files(d) => {
+                self.files = self
+                    .files
+                    .saturating_add_signed(d as isize)
+                    .min(self.p.len().saturating_sub(1))
+            }
+            _ if self.p.is_empty() => (),
+            Track(j) if j < self.p.len() => {
+                self.idx = j;
+                self.refresh(true)
+            }
+            Clear | Close => {
+                self.remember();
+                if act == Clear {
+                    self.p.clear()
+                } else {
+                    self.p.remove(i);
+                }
+                self.changed(true)
+            }
+            Play => {
+                let (start, end) = if a != b {
+                    (a, b)
+                } else {
+                    (self.cursor, self.len())
+                };
+                self.play(vec![self.p[i].region(start, end)], false, start, false)
+            }
+            Act::All => {
+                self.a = 0;
+                self.b = self.len();
+                self.cursor = 0
+            }
+            Copy | Cut | Delete if a < b => {
+                if act != Delete {
+                    self.clip = self.p[i].slice(a, b)
+                }
+                if act != Copy {
+                    self.replace(a, b, &[])
+                }
+            }
+            Paste if !self.clip.is_empty() => {
+                let (a, b) = if a == b {
+                    (self.cursor, self.cursor)
+                } else {
+                    (a, b)
+                };
+                self.replace(a, b, &self.clip.clone())
+            }
+            Join if self.p.len() > 1 => {
+                let j = (i + 1) % self.p.len();
+                self.replace(self.len(), self.len(), &self.p[j].clips.clone())
+            }
+            Spec => {
+                self.spec = !self.spec;
+                self.refresh(false)
+            }
+            In | Out | Fit => {
+                let n = self.len();
+                self.span = match act {
+                    In => (self.span / 2).max(2048),
+                    Out => self.span * 2,
+                    _ => n,
+                }
+                .min(n);
+                self.start = self.cursor.saturating_sub(self.span / 2).min(n - self.span);
+                self.refresh(false)
+            }
+            Effect(id) => {
+                self.fx = Some(id);
+                self.whole = false;
+                self.level = if matches!(id, 16 | 3) { 100 } else { 65 };
+            }
+            Cancel => self.fx = None,
+            Whole => self.whole = !self.whole,
+            Apply | Preview if self.fx.is_some() && self.len() > 0 => {
+                let (a, b) = self.range();
+                let t = self.p[i].region(a, b);
+                let (id, x, eq) = (self.fx.unwrap(), self.level, self.eq);
+                self.job(move || {
+                    fx::apply(&t, id, x, eq).map(|t| Event::EffectDone(t, act == Preview))
+                })
+            }
+            Mute | Offset(_) => {
+                self.remember();
+                let t = &mut self.p[i];
+                if let Offset(d) = act {
+                    t.offset = t
+                        .offset
+                        .saturating_add_signed(d as i64 * 4800)
+                        .min(RATE * 86400)
+                } else {
+                    t.mute = !t.mute
+                }
+                self.changed(false)
+            }
+            Act::Listen => self.play(self.p.clone(), false, 0, true),
+            _ => (),
+        }
+    }
+    pub fn drag(&mut self, act: Act, x: f32, anchor: &mut Option<u64>) {
+        let x = x.clamp(0., 1.);
+        if act == Volume {
+            self.state.volume.store((100. * x).round() as u32, Relaxed);
+            return;
+        }
+        if self.busy || self.playing || self.p.is_empty() {
+            return;
+        }
+        match act {
+            Wave => {
+                let f = self.start + (self.span as f64 * x as f64).round() as u64;
+                let a = *anchor.get_or_insert(f);
+                self.a = a.min(f);
+                self.b = a.max(f);
+                self.cursor = f;
+            }
+            Overview => {
+                self.start = ((self.len() as f64 * x as f64) as u64)
+                    .saturating_sub(self.span / 2)
+                    .min(self.len() - self.span);
+                self.refresh(false)
+            }
+            Level => self.level = ((100. * x).round() as u32).max(1),
+            Eq(j) => self.eq[j] = (x * 30. - 15.).round() as i32,
+            Gain => {
+                if anchor.is_none() {
+                    self.remember();
+                    *anchor = Some(0)
+                }
+                self.p[self.idx].gain = x * 2.;
+                self.changed(false)
+            }
+            _ => (),
+        }
+    }
+}
