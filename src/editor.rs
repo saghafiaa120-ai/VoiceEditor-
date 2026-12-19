@@ -224,7 +224,11 @@ impl Editor {
             return;
         }
         self.job(move || {
-            if paths.len() == 1 && paths[0].extension().is_some_and(|s| s == "ve") {
+            if paths.len() == 1
+                && paths[0]
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("ve"))
+            {
                 load(&paths[0]).map(Event::Loaded)
             } else {
                 paths
@@ -345,6 +349,13 @@ impl Editor {
             Paste if self.clip.is_empty() => {
                 Some(self.tr("Copy or cut audio first", "ابتدا بخشی را کپی یا برش دهید"))
             }
+            Offset(d)
+                if self.p.get(self.idx).is_some_and(|t| {
+                    (d < 0 && t.offset == 0) || (d > 0 && t.offset >= RATE * 86400)
+                }) =>
+            {
+                Some(self.tr("Track delay limit reached", "به حد تأخیر ترک رسیدید"))
+            }
             Join if self.p.len() < 2 => {
                 Some(self.tr("Add another track first", "یک ترک دیگر اضافه کنید"))
             }
@@ -356,7 +367,9 @@ impl Editor {
             _ if self.p.is_empty() => {
                 Some(self.tr("Open or record audio first", "ابتدا صدا باز یا ضبط کنید"))
             }
-            Play | Export | Effect(_) | Apply | Preview if self.len() == 0 => {
+            Play | Export | Effect(_) | Apply | Preview | All | In | Out | Fit | Spec
+                if self.len() == 0 =>
+            {
                 Some(self.tr("Empty track", "ترک خالی است"))
             }
             Listen | Mix if self.p.iter().all(|t| t.mute || t.len() == 0) => {

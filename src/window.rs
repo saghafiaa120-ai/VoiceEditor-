@@ -44,7 +44,34 @@ struct App {
     hover_at: Option<std::time::Instant>,
 }
 thread_local! {static APP:RefCell<App>=RefCell::default();}
-unsafe fn dialog(hwnd: HWND, a: Act) -> Option<PathBuf> {
+fn dialog_title(a: Act, fa: bool) -> &'static str {
+    let (en, fa_text) = match a {
+        Open => ("Open audio", "باز کردن صدا"),
+        Load => ("Open project", "باز کردن پروژه"),
+        Save => ("Save project", "ذخیره پروژه"),
+        Export => ("Export track", "خروجی ترک"),
+        Mix => ("Export mix", "خروجی میکس"),
+        AddMusic => ("Add background music", "افزودن موسیقی پس‌زمینه"),
+        _ => unreachable!(),
+    };
+    if fa {
+        fa_text
+    } else {
+        en
+    }
+}
+fn valid_extension(a: Act, path: &std::path::Path) -> bool {
+    let ext = path.extension().unwrap_or_default();
+    match a {
+        Save | Load => ext.eq_ignore_ascii_case("ve"),
+        Export | Mix => ["wav", "mp3", "ogg", "aac", "flac", "m4a"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s)),
+        _ => true,
+    }
+}
+unsafe fn dialog(hwnd: HWND, a: Act, fa: bool) -> std::io::Result<Option<PathBuf>> {
+    let title = wide(dialog_title(a, fa));
     let save = matches!(a, Save | Export | Mix);
     let filter=wide(match a{
 Save|Load=>"Voice Editor project\0*.ve\0",
@@ -59,6 +86,7 @@ _=>"WAV float\0*.wav\0MP3\0*.mp3\0FLAC\0*.flac\0OGG Vorbis\0*.ogg\0AAC\0*.aac\0M
     let mut of = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
+        lpstrTitle: title.as_ptr(),
         lpstrFilter: filter.as_ptr(),
         lpstrFile: path.as_mut_ptr(),
         nMaxFile: path.len() as u32,
@@ -79,11 +107,28 @@ _=>"WAV float\0*.wav\0MP3\0*.mp3\0FLAC\0*.flac\0OGG Vorbis\0*.ogg\0AAC\0*.aac\0M
     } else {
         GetOpenFileNameW(&mut of)
     };
-    (ok != 0).then(|| {
-        PathBuf::from(String::from_utf16_lossy(
-            &path[..path.iter().position(|v| *v == 0).unwrap_or_default()],
-        ))
-    })
+    if ok == 0 {
+        let code = CommDlgExtendedError();
+        return if code == 0 {
+            Ok(None)
+        } else {
+            Err(std::io::Error::other(format!(
+                "Windows dialog error {code:#x}"
+            )))
+        };
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(
+        &path[..path.iter().position(|v| *v == 0).unwrap_or_default()],
+    ));
+    if !valid_extension(a, &path) {
+        return Err(std::io::Error::other(match (fa, a) {
+            (true, Load | Save) => "پسوند پروژه باید ‎.ve باشد",
+            (false, Load | Save) => "Use .ve for a project",
+            (true, _) => "پسوند صوتی معتبر انتخاب کنید",
+            _ => "Use WAV, MP3, FLAC, OGG, AAC or M4A",
+        }));
+    }
+    Ok(Some(path))
 }
 fn entries(i: usize) -> Vec<(Act, &'static str, &'static str)> {
     match i {
@@ -143,6 +188,53 @@ fn entries(i: usize) -> Vec<(Act, &'static str, &'static str)> {
         _ => vec![(Help, "Voice Editor · Shortcuts", "راهنمای میان‌برها")],
     }
 }
+fn menu_flags(e: &Editor, a: Act) -> u32 {
+    let track = e.p.get(e.idx);
+    let checked = match a {
+        Mute => track.is_some_and(|t| t.mute),
+        Background => track.is_some_and(|t| t.background),
+        Duck => track.is_some_and(|t| t.background && t.duck),
+        Spec => e.spec,
+        Theme => e.light,
+        Effect(j) => e.fx == Some(j),
+        _ => false,
+    };
+    let enabled = if e.unavailable(a).is_some() {
+        MF_GRAYED
+    } else {
+        MF_ENABLED
+    };
+    enabled | if checked { MF_CHECKED } else { MF_UNCHECKED }
+}
+type MenuItem = (Act, &'static str, &'static str);
+unsafe fn make_menu(e: &Editor, items: &[MenuItem]) -> HMENU {
+    let m = CreatePopupMenu();
+    if m.is_null() {
+        return m;
+    }
+    for (j, &(a, en, fa)) in items.iter().enumerate() {
+        let label = if e.fa {
+            if let Some((_, key)) = en.split_once("    ") {
+                format!("{fa}\t{key}")
+            } else {
+                fa.to_owned()
+            }
+        } else {
+            en.replace("    ", "\t")
+        };
+        if AppendMenuW(
+            m,
+            MF_STRING | menu_flags(e, a),
+            j + 1,
+            wide(&label).as_ptr(),
+        ) == 0
+        {
+            DestroyMenu(m);
+            return null_mut();
+        }
+    }
+    m
+}
 impl App {
     fn motion(&self) -> f32 {
         let t = self
@@ -158,19 +250,26 @@ impl App {
             return;
         }
         if let Menu(i) = a {
-            let m = CreatePopupMenu();
             let items = entries(i);
-            for (j, (_, en, fa)) in items.iter().enumerate() {
-                AppendMenuW(m, MF_STRING, j + 1, wide(self.e.tr(en, fa)).as_ptr());
+            let m = make_menu(&self.e, &items);
+            if m.is_null() {
+                self.e.status = std::io::Error::last_os_error().to_string();
+                return;
             }
-            let mut pt = POINT::default();
-            GetCursorPos(&mut pt);
+            let mut pt = POINT {
+                x: 211 + 76 * i as i32,
+                y: 48,
+            };
+            ClientToScreen(hwnd, &mut pt);
             let choice = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null());
             DestroyMenu(m);
             if choice <= 0 {
                 return;
             }
-            a = items[choice as usize - 1].0;
+            let Some(item) = items.get(choice as usize - 1) else {
+                return;
+            };
+            a = item.0;
         }
         if a == Panel {
             return;
@@ -187,8 +286,14 @@ impl App {
             if matches!(a, Export | Mix) && self.e.p.is_empty() {
                 return;
             }
-            let Some(p) = dialog(hwnd, a) else { return };
-            Some(p)
+            match dialog(hwnd, a, self.e.fa) {
+                Ok(Some(p)) => Some(p),
+                Ok(None) => return,
+                Err(err) => {
+                    self.e.status = err.to_string();
+                    return;
+                }
+            }
         } else {
             None
         };
@@ -500,3 +605,6 @@ pub fn run_app() {
         }
     }
 }
+
+#[cfg(test)]
+mod menu_tests;
