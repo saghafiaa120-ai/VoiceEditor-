@@ -1,4 +1,12 @@
-# Voice Editor 0.1.0 verification
+# Voice Editor 0.2.0 verification
+
+Eight tests passed including device capture, background loop and trim, automatic attenuation, project recovery, mixed WAV export and native hit testing at 1004×650, 1360×800 and 1920×1400 in both languages. Formatting and strict Clippy passed.
+
+The x64 Release executable passed smoke.ps1 with a 40-second WAV at 1360×800. Main process working set measured 9.5 MiB idle and 16.3 MiB peak. Four seconds of muted playback averaged 10.31% of one core. The test excluded FFmpeg and exercised selection, denoising, undo, redo, zoom, background role switching and automatic attenuation. The runner now sets the thread DPI context and measures the client area to avoid virtualized clicks on scaled displays. Older CPU measurements below are not comparable. Native dialogs and every menu item have not been manually verified.
+
+Installer SHA-256 `06352AE02730D1C6D59BA1D88F42A97BAA558664535E3604D8778735668066DC`. Installation and removal checks below apply only to 0.1.0.
+
+## Voice Editor 0.1.0 verification
 
 Tested locally on Windows x64 with the GNU Rust toolchain, FFmpeg 8.1.2 full and Inno Setup 6.
 
