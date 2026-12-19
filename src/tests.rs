@@ -178,6 +178,30 @@ fn workspace() -> R<()> {
         }
         panic!("job timed out")
     };
+    let song = Temp(fresh().with_extension("wav"));
+    export(vec![e.p[0].region(0, 12000)], &song.0)?;
+    e.act(Act::AddMusic, Some(song.0.clone()));
+    wait(&mut e);
+    assert_eq!(e.idx, 1);
+    let music = Temp(e.p[1].clips[0].path.clone());
+    assert!(music.0.is_file());
+    assert!(e.p[1].background && e.p[1].duck);
+    assert_eq!(e.p[1].gain, 0.25);
+    e.act(Act::Duck, None);
+    assert!(!e.p[1].duck);
+    e.act(Act::Background, None);
+    assert!(!e.p[1].background);
+    e.act(Act::Undo, None);
+    assert!(e.p[1].background);
+    e.act(Act::Duck, None);
+    assert_eq!(load(&dir().join("autosave.ve"))?, e.p);
+    let merged = Temp(fresh().with_extension("wav"));
+    e.act(Act::Mix, Some(merged.0.clone()));
+    wait(&mut e);
+    let mixed = import(&merged.0)?;
+    let _raw = Temp(mixed.clips[0].path.clone());
+    assert_eq!(mixed.len(), 48000);
+    e.act(Act::Close, None);
     let project = Temp(fresh().with_extension("ve"));
     e.act(Act::Save, Some(project.0.clone()));
     wait(&mut e);
@@ -200,6 +224,106 @@ fn workspace() -> R<()> {
     e.act(Act::Clear, None);
     assert!(e.p.is_empty());
     Ok(())
+}
+#[test]
+fn button_layout() {
+    let mut e = Editor::default();
+    let mut track = Track {
+        name: "music.wav".into(),
+        clips: vec![Clip {
+            path: fresh(),
+            start: 0,
+            len: 48000,
+        }],
+        gain: 0.25,
+        mute: false,
+        offset: 0,
+        background: true,
+        duck: true,
+    };
+    e.p.push(track.clone());
+    track.background = false;
+    e.p.push(track);
+    e.span = 48000;
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        for (w, h) in [(1004, 650), (1360, 800), (1920, 1400)] {
+            for fa in [false, true] {
+                e.fa = fa;
+                let mut seen = Vec::new();
+                let mut c = Canvas::new(dc, None, fa);
+                e.fx = None;
+                for offset in (0..crate::fx::NAMES.len()).step_by(effect_rows(h)) {
+                    e.scroll = offset;
+                    c.hits.clear();
+                    c.draw(&e, w, h, null_mut());
+                    for &Hit(a, x, y, b, d) in &c.hits {
+                        assert!(
+                            b > 0 && d > 0 && x >= 0 && y >= 0 && x + b <= w && y + d <= h,
+                            "{a:?} outside {w}x{h}"
+                        );
+                        let top = c
+                            .hits
+                            .iter()
+                            .rev()
+                            .find(|r| r.contains(x + b / 2, y + d / 2))
+                            .unwrap();
+                        assert_eq!(a, top.0, "obscured button at {w}x{h}");
+                        seen.push(a);
+                    }
+                }
+                for i in 0..crate::fx::NAMES.len() {
+                    assert!(seen.contains(&Act::Effect(i)))
+                }
+                for a in [
+                    Act::AddMusic,
+                    Act::Background,
+                    Act::Duck,
+                    Act::Listen,
+                    Act::Mix,
+                    Act::Play,
+                    Act::Stop,
+                    Act::Record,
+                    Act::Export,
+                    Act::Save,
+                    Act::In,
+                    Act::Out,
+                    Act::Undo,
+                    Act::Redo,
+                    Act::Copy,
+                    Act::Paste,
+                    Act::Cut,
+                ] {
+                    assert!(seen.contains(&a), "{a:?}")
+                }
+                e.fx = Some(1);
+                c.hits.clear();
+                c.draw(&e, w, h, null_mut());
+                for a in [
+                    Act::Cancel,
+                    Act::Apply,
+                    Act::Preview,
+                    Act::Whole,
+                    Act::Eq(0),
+                    Act::Eq(1),
+                    Act::Eq(2),
+                    Act::Level,
+                ] {
+                    let &Hit(_, x, y, b, d) = c.hits.iter().find(|r| r.0 == a).unwrap();
+                    assert_eq!(
+                        c.hits
+                            .iter()
+                            .rev()
+                            .find(|r| r.contains(x + b / 2, y + d / 2))
+                            .unwrap()
+                            .0,
+                        a
+                    );
+                }
+            }
+        }
+        DeleteDC(dc);
+    }
 }
 #[test]
 #[ignore = "uses the default Windows audio devices"]
