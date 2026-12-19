@@ -1,5 +1,9 @@
 # Voice Editor
 
+**Version 0.2.1** · Windows 10/11 x64 · Rust · Offline audio processing
+
+ویرایشگر صوتی سبک برای ویندوز با نمایش موج و طیف، ضبط، ویرایش چندترک، افکت‌های قابل تنظیم، موسیقی پس‌زمینه و رابط فارسی و انگلیسی.
+
 Offline native Rust audio editor for Windows 10/11 x64. The UI uses Win32/GDI and the default Windows audio devices via WinMM. FFmpeg runs as a separate local process. No network service is required.
 
 ## شروع سریع
