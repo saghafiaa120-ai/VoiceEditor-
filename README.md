@@ -1,3 +1,37 @@
 # Voice Editor
 
-Offline native Rust audio editor for Windows 10/11 x64. Build with stable Rust (windows-gnu), MSYS2 UCRT64 gcc and windres on PATH, then run `cargo build --release`. Requires FFmpeg full with Rubber Band beside the executable or on PATH.
+Offline native Rust audio editor for Windows 10/11 x64. The UI uses Win32/GDI and the default Windows audio devices via WinMM. FFmpeg runs as a separate local process. No network service is required.
+
+## شروع سریع
+
+نصب‌کننده را اجرا کنید یا فایل اجرایی را همراه با ffmpeg.exe در یک پوشه نگه دارید. برای فارسی کردن رابط، دکمهٔ «فارسی» را بزنید. فایل صوتی را روی پنجره رها کنید. برای بم کردن بخشی از صدا، روی موج بکشید و از منوی افکت‌ها «صدای بم» را انتخاب کنید. شدت را تنظیم کنید، پیش‌شنیدن را بزنید و پس از توقف پخش، «اعمال» را انتخاب کنید. اگر انتخابی ندارید، افکت به کل ترک اعمال می‌شود.
+
+ذخیرهٔ پروژه با خروجی صوتی فرق دارد. پروژه به فایل‌های محلی برنامه وابسته است. برای جابه‌جایی صدا از «خروجی» و برای ترکیب ترک‌ها از «خروجی میکس» استفاده کنید.
+
+## Editing
+
+- Drop one or more files, or use Ctrl+O. WAV, MP3, FLAC, OGG, AAC and M4A can be opened and exported. Export uses the active track. Mix → Export mix includes all unmuted tracks with individual gain and start delay. Reduce gain if the sum clips. The top volume slider affects monitoring only.
+- Click for a cursor, drag to select, and use Ctrl+A/X/C/V, Delete, Ctrl+Z/Y. Append next track copies the following track to the current end, wrapping at the last track. History holds 60 changes per session.
+- Space plays or pauses, Esc stops, R records into a new track. Use M to audition the mix, S for the spectrum, +/− to zoom, 0 to fit. Drag the lower overview to pan. The mouse wheel scrolls the sidebar or zooms the waveform.
+- Choose any effect and adjust its amount. Preview renders the chosen range before playing. Stop playback before applying. Click the scope button to switch between selection and entire file. Deep and High shift up to an octave. Pitch shift spans approximately ±12 semitones. Speed changes pitch, Tempo preserves it. EQ uses three bands scaled by the amount. Normalize targets a fraction of full scale. Reverse blends backward and forward audio. Noise removal uses adaptive FFT denoising. Reverb uses a short multitap echo. Tails stop at the selection boundary. Speed, tempo and silence removal can change duration.
+
+## Storage and recovery
+
+Ctrl+S saves a local .ve project. File → Open project restores it. The last session automatically reopens on startup. The original source is unchanged unless explicitly overwritten on export. Projects reference immutable stereo 48 kHz float32 media in `%LOCALAPPDATA%\VoiceEditor`. Back up this directory with the project. Removing it breaks project links. Rendered edits and closed tracks may retain files there. Allow about 1.38 GB per hour of decoded audio and additional disk space for renders and exports. Use one instance per session. Undo history and the clipboard are session-only.
+
+## Build and tests
+
+Use stable Rust for x86_64-pc-windows-gnu with MSYS2 UCRT64 gcc and windres on PATH. The packaging script expects Inno Setup 6 and the Gyan full FFmpeg layout with Rubber Band and LICENSE.
+
+```powershell
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked --release
+pwsh -File smoke.ps1
+pwsh -File package.ps1
+```
+
+The optional `cargo test devices -- --ignored` opens the default output with silence, captures a brief microphone sample and removes the sample after success. The smoke script creates an isolated project under target and measures the main process. Build outputs in dist include the portable executable, its FFmpeg companion and the per-user offline installer.
+
+Bundled FFmpeg 8.1.2 full build from www.gyan.dev is supplied unchanged with FFmpeg-LICENSE.txt. See https://www.gyan.dev/ffmpeg/builds/ and https://ffmpeg.org/releases/ for upstream build details and sources. Review corresponding-source requirements for the complete third-party build before public redistribution.
