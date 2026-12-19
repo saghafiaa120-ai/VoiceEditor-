@@ -1,4 +1,4 @@
-param([string]$Exe="$PSScriptRoot\target\release\voice-editor.exe")
+param([string]$Exe="$PSScriptRoot\target\release\voice-editor.exe",[int]$Seconds=40)
 $ErrorActionPreference='Stop'
 
 Add-Type @'
@@ -15,7 +15,7 @@ public class Probe {
 '@
 $env:VOICE_EDITOR_HOME="$PSScriptRoot\target\probe-$PID"
 $audio="$PSScriptRoot\target\voice_sample.wav"
-ffmpeg -loglevel error -y -f lavfi -i "aevalsrc=0.46*sin(2*PI*440*t)*abs(sin(t*3)*cos(t*0.55))+0.12*sin(2*PI*230*t):d=40" $audio
+ffmpeg -loglevel error -y -f lavfi -i "aevalsrc=0.46*sin(2*PI*440*t)*abs(sin(t*3)*cos(t*0.55))+0.12*sin(2*PI*230*t):d=$Seconds" $audio
 $p=Start-Process $Exe -ArgumentList ('"'+$audio+'"') -PassThru -WindowStyle Hidden
 function Invoke-ProbeMessage($m,$w,$l){[void][Probe]::SendMessage($h,$m,$w,$l)}
 function Invoke-ProbeClick($x,$y){Invoke-ProbeMessage 513 1 ($x+65536*$y);Invoke-ProbeMessage 514 0 ($x+65536*$y)}
@@ -38,6 +38,20 @@ Measure-Probe loaded
 
 Start-Sleep -Seconds 2
 Measure-Probe idle
+# Mute monitoring without changing Windows volume, then measure active playback.
+Invoke-ProbeClick 891 86
+$p.Refresh()
+$before=$p.CPU
+$watch=[Diagnostics.Stopwatch]::StartNew()
+Invoke-ProbeClick 177 84
+Start-Sleep -Seconds 4
+$p.Refresh()
+"Playback CPU core percent $([Math]::Round(100*($p.CPU-$before)/$watch.Elapsed.TotalSeconds,2))"
+Measure-Probe playback
+Invoke-ProbeClick 236 84
+Start-Sleep -Milliseconds 300
+Invoke-ProbeClick 295 84
+Start-Sleep -Milliseconds 500
 Invoke-ProbeMessage 256 83 0
 Start-Sleep -Seconds 1
 
@@ -45,9 +59,16 @@ Invoke-ProbeMessage 256 83 0
 Invoke-ProbeClick 110 385
 
 Invoke-ProbeClick 536 371
-Start-Sleep -Seconds 3
+for($i=0;$i -lt 150;$i++){
+Start-Sleep -Milliseconds 200
+if((Get-Content "$env:VOICE_EDITOR_HOME\autosave.ve" -Raw | ConvertFrom-Json).clips.Count -eq 3){break}
+}
 if((Get-Content "$env:VOICE_EDITOR_HOME\autosave.ve" -Raw | ConvertFrom-Json).clips.Count -ne 3){throw 'Selection edit failed'}
 Measure-Probe edited
+Invoke-ProbeClick 610 85
+if((Get-Content "$env:VOICE_EDITOR_HOME\autosave.ve" -Raw | ConvertFrom-Json).clips.Count -ne 1){throw "Undo failed"}
+Invoke-ProbeClick 670 85
+if((Get-Content "$env:VOICE_EDITOR_HOME\autosave.ve" -Raw | ConvertFrom-Json).clips.Count -ne 3){throw "Redo failed"}
 for($i=0;$i -lt 35;$i++){Invoke-ProbeMessage 256 187 0;Invoke-ProbeMessage 256 189 0;Start-Sleep -Milliseconds 60}
 Start-Sleep -Seconds 1
 Measure-Probe zoom
