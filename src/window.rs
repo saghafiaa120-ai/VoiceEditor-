@@ -427,6 +427,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 1020, y: 690 };
             return 0;
         }
+        // SendMessage and rapid clicks can precede WM_PAINT after opening a panel.
+        // Refresh the hit list before dispatching against the new layout.
+        WM_LBUTTONDOWN => {
+            UpdateWindow(h);
+        }
         WM_ERASEBKGND => return 1,
         _ => (),
     }

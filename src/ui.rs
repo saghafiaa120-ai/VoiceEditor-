@@ -395,7 +395,7 @@ impl Canvas {
         self.label(
             28,
             140,
-            l - 125,
+            l - 146,
             49,
             tr("Files", "فایل‌ها"),
             21,
@@ -462,7 +462,7 @@ impl Canvas {
         self.label(
             28,
             360,
-            l - 125,
+            l - 146,
             47,
             tr("Effects", "افکت‌ها"),
             21,
