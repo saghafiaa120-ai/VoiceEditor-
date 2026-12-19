@@ -75,6 +75,37 @@ impl Canvas {
             line,
         }
     }
+    fn pixels(&self, x: i32, y: i32, w: i32, h: i32, buf: &[u32]) {
+        if w <= 0 || h <= 0 || buf.len() != w as usize * h as usize {
+            return;
+        }
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        };
+        unsafe {
+            StretchDIBits(
+                self.dc,
+                x,
+                y,
+                w,
+                h,
+                0,
+                0,
+                w,
+                h,
+                buf.as_ptr().cast(),
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+        }
+    }
     fn rect(&self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32) {
         if w <= 0 || h <= 0 {
             return;
@@ -415,49 +446,56 @@ impl Canvas {
                 false,
             );
             self.hits.push(Hit(Open, left, top, width, ht));
-        } else if e.spec {
-            for (i, col) in e.view.spectrum.iter().enumerate() {
-                for (j, v) in col.iter().enumerate() {
-                    let v = *v as u32;
-                    let c = (v.saturating_sub(65) * 2).min(255) * 65536
-                        + (v.saturating_sub(132) * 2).min(255) * 256
-                        + (v * 2).min(255);
-                    self.rect(
-                        left + i as i32 * width / 768,
-                        bot - (j as i32 + 1) * ht / 64,
-                        width / 768 + 1,
-                        ht / 64 + 1,
-                        0,
-                        c,
-                    );
+        } else if width > 0 && ht > 0 {
+            let w = width as usize;
+            let height = ht as usize;
+            let mut buf = vec![self.bg; w * height];
+            for x in 0..w {
+                let sel = (left + x as i32) >= a && (left + x as i32) < b;
+                let bg = if sel {
+                    if e.light {
+                        0xc6deff
+                    } else {
+                        0x15365b
+                    }
+                } else if x * 10 % w < 10 {
+                    self.line
+                } else {
+                    self.bg
+                };
+                if e.spec && !e.view.spectrum.is_empty() {
+                    let col = &e.view.spectrum[x * e.view.spectrum.len() / w];
+                    for y in 0..height {
+                        let v = col[63 - y * 64 / height] as u32;
+                        buf[y * w + x] = (v.saturating_sub(65) * 2).min(255) * 65536
+                            + (v.saturating_sub(132) * 2).min(255) * 256
+                            + (v * 2).min(255);
+                    }
+                } else {
+                    for y in 0..height {
+                        buf[y * w + x] = bg
+                    }
+                    let peaks = &e.view.peaks;
+                    let n = peaks.len();
+                    for ch in 0..2 {
+                        let amp = peaks[x * n / w..((x + 1) * n).div_ceil(w)]
+                            .iter()
+                            .map(|p| p[ch])
+                            .fold(0f32, f32::max);
+                        let mid = height * (2 * ch + 1) / 4;
+                        let amp = (amp.min(1.) * height as f32 * 0.24) as usize;
+                        for y in mid - amp..=mid + amp {
+                            let t = y.abs_diff(mid) * 42 / (amp + 1);
+                            buf[y * w + x] = if sel {
+                                0x57b8ff - t as u32 * 0x010100
+                            } else {
+                                0x866bff - t as u32 * 0x010100
+                            };
+                        }
+                    }
                 }
             }
-        } else {
-            for ch in 0..2 {
-                let mid = top + ht * (ch * 2 + 1) / 4;
-                self.rect(left, mid, width, 1, 0, self.line);
-                for (i, v) in e.view.peaks.iter().enumerate() {
-                    let x = left + i as i32 * width / 2048;
-                    let amp = (v[ch as usize].min(1.) * ht as f32 * 0.24) as i32;
-                    let selected = x >= a && x < b;
-                    self.rect(
-                        x,
-                        mid - amp,
-                        width / 2048 + 1,
-                        amp * 2 + 1,
-                        0,
-                        if selected { 0x439fff } else { 0x6755ff },
-                    );
-                    self.rect(
-                        x,
-                        mid - amp / 2,
-                        width / 2048 + 1,
-                        amp + 1,
-                        0,
-                        if selected { 0x56b5ff } else { 0x8263ff },
-                    );
-                }
-            }
+            self.pixels(left, top, width, ht, &buf);
         }
         if b > a {
             for x in [a, b] {
@@ -557,16 +595,17 @@ impl Canvas {
         let x = l + 162;
         let size = w - x - 82;
         self.rect(x, h - 116, size, 42, 12, self.bg);
-        for (i, p) in e.view.overview.iter().enumerate() {
-            let a = (p[0].max(p[1]).min(1.) * 19.) as i32;
-            self.rect(
-                x + i as i32 * size / 2048,
-                h - 95 - a,
-                1,
-                a * 2 + 1,
-                0,
-                0x645fc8,
-            )
+        if size > 0 && !e.view.overview.is_empty() {
+            let n = size as usize;
+            let mut buf = vec![self.bg; n * 40];
+            for j in 0..n {
+                let p = e.view.overview[j * e.view.overview.len() / n];
+                let a = (p[0].max(p[1]).min(1.) * 19.) as usize;
+                for y in 20 - a..=20 + a {
+                    buf[y * n + j] = 0x645fc8
+                }
+            }
+            self.pixels(x, h - 115, size, 40, &buf);
         }
         let d = e.len().max(1);
         let a = x + (e.start * size as u64 / d) as i32;

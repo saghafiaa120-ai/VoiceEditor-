@@ -61,6 +61,10 @@ pub fn analyze(
             }
         }
     }
+    if !spec && start == 0 && span == t.len() {
+        v.peaks = v.overview.clone();
+        return Ok(v);
+    }
     let mut m = Mixer::new(vec![t.region(start, start + span)]);
     let width = if spec { 768 } else { 2048 };
     for i in 0..width {

@@ -151,9 +151,13 @@ impl App {
         };
         self.e.act(a, path);
     }
-    unsafe fn paint(&mut self, h: HWND) {
+    unsafe fn paint(&mut self, h: HWND, print: HDC) {
         let mut ps = PAINTSTRUCT::default();
-        let dc = BeginPaint(h, &mut ps);
+        let dc = if print.is_null() {
+            BeginPaint(h, &mut ps)
+        } else {
+            print
+        };
         let mut r = RECT::default();
         GetClientRect(h, &mut r);
         let (w, height) = (r.right, r.bottom);
@@ -174,14 +178,20 @@ impl App {
             DeleteObject(bmp);
             DeleteDC(mem);
         }
-        EndPaint(h, &ps);
+        if print.is_null() {
+            EndPaint(h, &ps);
+        }
     }
     unsafe fn event(&mut self, h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         let x = l as i16 as i32;
         let y = (l >> 16) as i16 as i32;
         match msg {
+            WM_PRINTCLIENT => {
+                self.paint(h, w as HDC);
+                return Some(0);
+            }
             WM_PAINT => {
-                self.paint(h);
+                self.paint(h, null_mut());
                 return Some(0);
             }
             WM_TIMER => {
