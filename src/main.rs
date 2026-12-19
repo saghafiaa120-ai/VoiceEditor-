@@ -4,3 +4,4 @@ fn main() {}
 mod analysis;
 mod device;
 mod editor;
+mod ui;
