@@ -104,6 +104,40 @@ fn workspace() -> R<()> {
             DeleteDC(dc);
         }
     }
+    for index in 0..crate::fx::NAMES.len() {
+        e.act(Act::Effect(index), None);
+        assert_eq!(e.fx, Some(index));
+        e.drag(Act::Level, 0.42, &mut None);
+        assert_eq!(e.level, 42);
+        assert_eq!(e.range(), (12000, 36000));
+        e.act(Act::Whole, None);
+        assert_eq!(e.range(), (0, 48000));
+        e.act(Act::Cancel, None);
+    }
+    for j in 0..3 {
+        e.drag(Act::Eq(j), 0.8, &mut None);
+        assert_eq!(e.eq[j], 9);
+    }
+    e.act(Act::Scroll(4), None);
+    assert_eq!(e.scroll, 4);
+    e.act(Act::Scroll(-4), None);
+    e.act(Act::In, None);
+    assert_eq!(e.span, 24000);
+    e.drag(Act::Overview, 0., &mut None);
+    assert_eq!(e.start, 0);
+    e.act(Act::Out, None);
+    e.act(Act::Fit, None);
+    assert_eq!(e.span, 48000);
+    e.act(Act::Spec, None);
+    assert!(e.spec);
+    e.act(Act::Spec, None);
+    e.act(Act::Lang, None);
+    e.act(Act::Theme, None);
+    assert!(!e.fa && !e.light);
+    e.drag(Act::Gain, 0.25, &mut None);
+    assert_eq!(e.p[0].gain, 0.5);
+    e.drag(Act::Volume, 0., &mut None);
+    assert_eq!(e.state.volume.load(std::sync::atomic::Ordering::Relaxed), 0);
     e.act(Act::Copy, None);
     e.act(Act::Cut, None);
     assert_eq!(e.len(), 24000);
@@ -134,6 +168,35 @@ fn workspace() -> R<()> {
     e.act(Act::Close, None);
     assert_eq!(e.p.len(), 1);
     assert_eq!(load(&dir().join("autosave.ve"))?, e.p);
+    let wait = |e: &mut Editor| {
+        for _ in 0..1000 {
+            e.poll();
+            if !e.busy && !e.playing {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("job timed out")
+    };
+    let project = Temp(fresh().with_extension("ve"));
+    e.act(Act::Save, Some(project.0.clone()));
+    wait(&mut e);
+    assert_eq!(load(&project.0)?, e.p);
+    for command in [Act::Export, Act::Mix] {
+        let file = Temp(fresh().with_extension("wav"));
+        e.act(command, Some(file.0.clone()));
+        wait(&mut e);
+        assert!(file.0.metadata()?.len() > 380000);
+    }
+    e.act(Act::Clear, None);
+    e.act(Act::Load, Some(project.0.clone()));
+    wait(&mut e);
+    assert_eq!(e.len(), 48000);
+    e.act(Act::Effect(7), None);
+    e.act(Act::Apply, None);
+    wait(&mut e);
+    assert_ne!(e.p, load(&project.0)?);
+    let _edited = Temp(e.p[0].clips[0].path.clone());
     e.act(Act::Clear, None);
     assert!(e.p.is_empty());
     Ok(())
@@ -144,6 +207,38 @@ fn devices() -> R<()> {
     use crate::device::*;
     let (_f, mut t) = tone()?;
     t.gain = 0.;
+    let mut e = Editor::default();
+    e.p.push(t.clone());
+    e.drag(Act::Volume, 0., &mut None);
+    let before = e.p.clone();
+    for a in [Act::Listen, Act::Play, Act::Preview] {
+        if a == Act::Preview {
+            e.act(Act::Effect(7), None);
+        }
+        e.act(a, None);
+        for _ in 0..1000 {
+            e.poll();
+            if e.playing && e.state.frame.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(e.playing, "{:?} {}", a, e.status);
+        e.act(Act::Pause, None);
+        assert!(e.state.pause.load(std::sync::atomic::Ordering::Relaxed));
+        e.act(Act::Play, None);
+        assert!(!e.state.pause.load(std::sync::atomic::Ordering::Relaxed));
+        e.act(Act::Stop, None);
+        for _ in 0..500 {
+            e.poll();
+            if !e.playing {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!e.playing);
+        assert_eq!(e.p, before);
+    }
     let state = Transport::default();
     stream(false, vec![t], &state)?;
     assert_eq!(state.frame.load(std::sync::atomic::Ordering::Relaxed), RATE);
