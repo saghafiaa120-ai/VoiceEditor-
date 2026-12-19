@@ -1,7 +1,7 @@
 [Setup]
 AppId=VoiceEditor.Offline.Rust
 AppName=Voice Editor
-AppVersion=0.1.0
+AppVersion=0.2.0
 DefaultDirName={localappdata}\Programs\Voice Editor
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible

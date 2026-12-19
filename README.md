@@ -8,6 +8,14 @@ Offline native Rust audio editor for Windows 10/11 x64. The UI uses Win32/GDI an
 
 ذخیرهٔ پروژه با خروجی صوتی فرق دارد. پروژه به فایل‌های محلی برنامه وابسته است. برای جابه‌جایی صدا از «خروجی» و برای ترکیب ترک‌ها از «خروجی میکس» استفاده کنید.
 
+## موسیقی پس‌زمینه
+
+بعد از باز کردن صدا، «+ موسیقی» یا Ctrl+B را بزنید. ترک جدید با بلندی ۲۵ درصد انتخاب می‌شود. از نوار پایین موج برای تنظیم بلندی، تأخیر و قطع صدا استفاده کنید. «کاهش خودکار» هنگام صحبت، موسیقی را آرام‌تر می‌کند. «پخش میکس» نتیجه را پخش می‌کند و «خروجی میکس» آن را در فایل صوتی ذخیره می‌کند. «خروجی» فقط ترک انتخاب‌شده را ذخیره می‌کند.
+
+## Background music in 0.2.0
+
+Use + Music or Ctrl+B to import a background track. It starts at 25% gain with Auto duck enabled. Switch an existing track with Background. Switching roles resets gain to 25% for background or 100% for foreground. Play mix and Export mix loop or trim the music to the longest unmuted foreground track, respecting delays. With only music enabled the longest audible track sets the duration. Auto duck responds to peaks in the other audible tracks, including sounds other than speech. Project files retain these settings. Earlier projects open as foreground tracks.
+
 ## Editing
 
 - Drop one or more files, or use Ctrl+O. WAV, MP3, FLAC, OGG, AAC and M4A can be opened and exported. Export uses the active track. Mix → Export mix includes all unmuted tracks with individual gain and start delay. Reduce gain if the sum clips. The top volume slider affects monitoring only.
