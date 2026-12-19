@@ -47,6 +47,10 @@ pub struct Track {
     pub gain: f32,
     pub offset: u64,
     pub mute: bool,
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default)]
+    pub duck: bool,
 }
 pub type Project = Vec<Track>;
 impl Track {
@@ -65,6 +69,8 @@ impl Track {
             gain: 1.,
             offset: 0,
             mute: false,
+            background: false,
+            duck: false,
         })
     }
     pub fn len(&self) -> u64 {
@@ -97,6 +103,8 @@ impl Track {
             clips: self.slice(a, b),
             offset: 0,
             mute: false,
+            background: false,
+            duck: false,
             gain: 1.,
             name: self.name.clone(),
         }
@@ -108,46 +116,89 @@ pub struct Mixer {
     pub pos: u64,
     pub end: u64,
     buf: Vec<u8>,
+    bed: Vec<f32>,
+    envelope: f32,
 }
 impl Mixer {
     pub fn new(tracks: Project) -> Self {
-        let end = tracks
+        let voice_end = tracks
             .iter()
-            .filter(|t| !t.mute)
+            .filter(|t| !t.background && !t.mute && t.len() > 0)
             .map(|t| t.offset + t.len())
-            .max()
-            .unwrap_or_default();
+            .max();
+        let end = voice_end.unwrap_or_else(|| {
+            tracks
+                .iter()
+                .filter(|t| !t.mute)
+                .map(|t| t.offset + t.len())
+                .max()
+                .unwrap_or_default()
+        });
         Self {
             files: (0..tracks.len()).map(|_| None).collect(),
             tracks,
             pos: 0,
             end,
             buf: vec![],
+            bed: vec![],
+            envelope: 0.,
         }
     }
     pub fn read(&mut self, out: &mut [f32]) -> R<usize> {
         let n = (self.end.saturating_sub(self.pos) as usize).min(out.len() / 2);
         out.fill(0.);
         self.buf.resize(n * 8, 0);
+        self.bed.resize(n * 2, 0.);
+        self.bed.fill(0.);
+        let mut duck = false;
         for (t, slot) in self.tracks.iter().zip(&mut self.files) {
-            if t.mute {
+            let len = t.len();
+            if t.mute || len == 0 || self.pos + n as u64 <= t.offset {
                 continue;
             }
             let mut i = t.offset.saturating_sub(self.pos) as usize * 2;
-            for c in t.slice(
-                self.pos.saturating_sub(t.offset),
-                (self.pos + n as u64).saturating_sub(t.offset),
-            ) {
-                if slot.as_ref().is_none_or(|(p, _)| *p != c.path) {
-                    *slot = Some((c.path.clone(), File::open(c.path)?))
+            let mut start = self.pos.saturating_sub(t.offset);
+            let target = if t.background && t.duck {
+                duck = true;
+                &mut self.bed[..]
+            } else {
+                &mut out[..]
+            };
+            while i < n * 2 {
+                if t.background {
+                    start %= len
+                } else if start >= len {
+                    break;
                 }
-                let f = &mut slot.as_mut().unwrap().1;
-                f.seek(SeekFrom::Start(c.start * 8))?;
-                let bytes = &mut self.buf[..c.len as usize * 8];
-                f.read_exact(bytes)?;
-                for s in bytes.as_chunks::<4>().0.iter() {
-                    out[i] += t.gain * f32::from_le_bytes(*s);
-                    i += 1;
+                let end = (start + n as u64 - (i / 2) as u64).min(len);
+                for c in t.slice(start, end) {
+                    if slot.as_ref().is_none_or(|(p, _)| *p != c.path) {
+                        *slot = Some((c.path.clone(), File::open(c.path)?))
+                    }
+                    let f = &mut slot.as_mut().unwrap().1;
+                    f.seek(SeekFrom::Start(c.start * 8))?;
+                    let bytes = &mut self.buf[..c.len as usize * 8];
+                    f.read_exact(bytes)?;
+                    for s in bytes.as_chunks::<4>().0.iter() {
+                        target[i] += t.gain * f32::from_le_bytes(*s);
+                        i += 1;
+                    }
+                }
+                start = end;
+            }
+        }
+        if duck {
+            for (voice, music) in out[..n * 2]
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(self.bed.as_chunks::<2>().0)
+            {
+                let peak = voice[0].abs().max(voice[1].abs());
+                self.envelope = peak.max(self.envelope * 0.9999);
+                let scale = 1. - 0.78 * ((self.envelope - 0.015) / 0.12).clamp(0., 1.);
+                for j in 0..2 {
+                    voice[j] += music[j] * scale
                 }
             }
         }
@@ -285,6 +336,36 @@ pub fn load(path: &Path) -> R<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn music_follows_voice() -> R<()> {
+        fs::create_dir_all(dir())?;
+        let file = Temp(fresh());
+        fs::write(
+            &file.0,
+            [1f32, 1., 2., 2., 3., 3., 4., 4., 5., 5.]
+                .map(f32::to_le_bytes)
+                .concat(),
+        )?;
+        let voice = Track::new(file.0.clone(), "speech".into())?;
+        let mut music = voice.region(0, 2);
+        music.background = true;
+        music.gain = 0.25;
+        music.offset = 1;
+        let mut mix = Mixer::new(vec![music.clone(), voice.clone()]);
+        let mut buf = [0.; 10];
+        mix.read(&mut buf[..4])?;
+        mix.read(&mut buf[4..])?;
+        assert_eq!(buf, [1., 1., 2.25, 2.25, 3.5, 3.5, 4.25, 4.25, 5.5, 5.5]);
+        assert_eq!(mix.end, 5);
+        music.duck = true;
+        let mut auto = Mixer::new(vec![voice.clone(), music]);
+        auto.read(&mut buf)?;
+        assert!((buf[2] - 2.055).abs() < 0.0001);
+        let mut long = voice.clone();
+        long.background = true;
+        assert_eq!(Mixer::new(vec![voice.region(0, 2), long]).end, 2);
+        Ok(())
+    }
     #[test]
     fn splice_and_mix() -> R<()> {
         fs::create_dir_all(dir())?;
