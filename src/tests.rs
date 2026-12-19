@@ -104,6 +104,38 @@ fn workspace() -> R<()> {
             DeleteDC(dc);
         }
     }
+    e.act(Act::Copy, None);
+    e.act(Act::Cut, None);
+    assert_eq!(e.len(), 24000);
+    e.act(Act::Paste, None);
+    assert_eq!(e.len(), 48000);
+    e.act(Act::Delete, None);
+    assert_eq!(e.len(), 24000);
+    e.act(Act::Undo, None);
+    assert_eq!(e.len(), 48000);
+    e.act(Act::Redo, None);
+    assert_eq!(e.len(), 24000);
+    e.act(Act::All, None);
+    e.act(Act::Delete, None);
+    assert_eq!(e.len(), 0);
+    e.act(Act::Paste, None);
+    assert_eq!(e.len(), 24000);
+    e.p.push(e.p[0].clone());
+    e.act(Act::Join, None);
+    assert_eq!(e.len(), 48000);
+    e.act(Act::Track(1), None);
+    e.act(Act::Offset(1), None);
+    e.act(Act::Mute, None);
+    assert!(e.p[1].mute);
+    assert_eq!(e.p[1].offset, 4800);
+    e.act(Act::Effect(7), None);
+    e.act(Act::Whole, None);
+    e.act(Act::Cancel, None);
+    e.act(Act::Close, None);
+    assert_eq!(e.p.len(), 1);
+    assert_eq!(load(&dir().join("autosave.ve"))?, e.p);
+    e.act(Act::Clear, None);
+    assert!(e.p.is_empty());
     Ok(())
 }
 #[test]

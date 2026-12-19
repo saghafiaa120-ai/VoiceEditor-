@@ -84,6 +84,7 @@ pub struct Editor {
     pub scroll: usize,
     pub files: usize,
     pub playing: bool,
+    pub meters: [f32; 2],
     pub recording: bool,
     pub busy: bool,
     pub state: Arc<Transport>,
@@ -121,6 +122,7 @@ impl Default for Editor {
             scroll: 0,
             files: 0,
             playing: false,
+            meters: [0.; 2],
             recording: false,
             busy: false,
             state: Arc::default(),
@@ -197,7 +199,7 @@ impl Editor {
         }
         self.redo.clear();
     }
-    fn changed(&mut self, reset: bool) {
+    pub fn changed(&mut self, reset: bool) {
         self.idx = self.idx.min(self.p.len().saturating_sub(1));
         if reset {
             self.refresh(true)
@@ -230,7 +232,15 @@ impl Editor {
         })
     }
     pub fn poll(&mut self) -> bool {
-        let mut dirty = self.playing;
+        let mut dirty = self.playing || self.meters.iter().any(|v| *v > 0.001);
+        for (meter, peak) in self.meters.iter_mut().zip(&self.state.peak) {
+            let p = if self.playing && !self.state.pause.load(Relaxed) {
+                peak.load(Relaxed) as f32 / 32768.
+            } else {
+                0.
+            };
+            *meter = p.max(*meter * 0.8);
+        }
         if self.analyzing {
             if let Ok(r) = self.analysis.try_recv() {
                 self.analyzing = false;
@@ -436,7 +446,7 @@ impl Editor {
             In | Out | Fit => {
                 let n = self.len();
                 self.span = match act {
-                    In => (self.span / 2).max(2048),
+                    In => (self.span / 2).max(256),
                     Out => self.span * 2,
                     _ => n,
                 }
@@ -507,7 +517,6 @@ impl Editor {
                     *anchor = Some(0)
                 }
                 self.p[self.idx].gain = x * 2.;
-                self.changed(false)
             }
             _ => (),
         }

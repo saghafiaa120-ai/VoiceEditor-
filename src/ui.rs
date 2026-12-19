@@ -253,7 +253,7 @@ impl Canvas {
         let mut x = 24;
         let bw = ((w - 427) / 11).clamp(39, 59);
         for (i, (a, s)) in [
-            (Open, ""),
+            (Open, "\u{e8da}"),
             (Save, ""),
             (Play, ""),
             (Pause, ""),
@@ -406,14 +406,18 @@ impl Canvas {
                 0,
                 self.line,
             );
-            if i % 5 == 0 {
+            if i % (if width < 800 { 10 } else { 5 }) == 0 {
                 let t = time(e.start + n * i as u64 / 50);
                 self.label(
                     (x - 34).clamp(l, right - 70),
                     183,
                     69,
                     24,
-                    if n < 480000 { &t[3..] } else { &t[..8] },
+                    if n < 480000 {
+                        &t[t.len() - 9..]
+                    } else {
+                        &t[..t.len() - 4]
+                    },
                     13,
                     self.dim,
                     false,
@@ -526,10 +530,10 @@ impl Canvas {
                 false,
             );
             self.rect(x, top, 13, ht - 10, 6, self.bg);
-            let db = 20. * (e.state.peak[j as usize].load(Relaxed) as f32 / 32768.).log10();
+            let db = 20. * (e.meters[j as usize]).log10();
             for k in 0..60 {
                 let y = top + k * (ht - 10) / 60;
-                if e.playing && db >= -(k as f32) {
+                if db >= -(k as f32) {
                     self.rect(
                         x,
                         y,

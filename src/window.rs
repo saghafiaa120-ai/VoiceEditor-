@@ -196,6 +196,9 @@ impl App {
             }
             WM_TIMER => {
                 let dirty = self.e.poll();
+                if self.closing && self.e.playing {
+                    self.e.state.stop.store(true, Relaxed);
+                }
                 if self.closing && !self.e.playing && !self.e.busy {
                     PostMessageW(h, WM_CLOSE, 0, 0);
                     self.closing = false;
@@ -246,20 +249,26 @@ impl App {
                 }
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                if self.drag.is_some_and(|b| b.0 == Gain) {
+                    self.e.changed(false)
+                }
                 self.drag = None;
                 if msg == WM_LBUTTONUP {
                     ReleaseCapture();
                 }
             }
             WM_MOUSEWHEEL => {
+                let mut bounds = RECT::default();
+                GetClientRect(h, &mut bounds);
+                let sidebar = if bounds.right < 1180 { 205 } else { 245 };
                 let mut p = POINT { x, y };
                 ScreenToClient(h, &mut p);
                 let d = if (w >> 16) as i16 > 0 { -1 } else { 1 };
                 self.action(
                     h,
-                    if p.x < 205 && p.y > 319 {
+                    if p.x < sidebar && p.y > 319 {
                         Scroll(d)
-                    } else if p.x < 205 {
+                    } else if p.x < sidebar {
                         Files(d)
                     } else if d < 0 {
                         In

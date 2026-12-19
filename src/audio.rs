@@ -11,6 +11,11 @@ use std::{
 pub type R<T> = io::Result<T>;
 pub const RATE: u64 = 48000;
 pub fn dir() -> PathBuf {
+    if cfg!(test) {
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("unit-{}", std::process::id()));
+    }
     std::env::var_os("VOICE_EDITOR_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -256,7 +261,7 @@ pub fn export(p: Project, path: &Path) -> R<()> {
     fs::rename(&dest.0, path)
 }
 pub fn save(p: &Project, path: &Path) -> R<()> {
-    let temp = Temp(path.with_extension("ve-tmp"));
+    let temp = Temp(path.with_file_name(fresh().with_extension("ve-tmp").file_name().unwrap()));
     fs::write(&temp.0, serde_json::to_vec(p)?)?;
     fs::rename(&temp.0, path)
 }

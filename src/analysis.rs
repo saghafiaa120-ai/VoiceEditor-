@@ -66,7 +66,7 @@ pub fn analyze(
         return Ok(v);
     }
     let mut m = Mixer::new(vec![t.region(start, start + span)]);
-    let width = if spec { 768 } else { 2048 };
+    let width = (if spec { 768 } else { 2048 }).min(span);
     for i in 0..width {
         if GENERATION.load(Ordering::Relaxed) != id {
             break;
