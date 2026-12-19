@@ -34,6 +34,7 @@ pub struct Canvas {
     pub dc: HDC,
     pub hits: Vec<Hit>,
     pub hover: Option<Act>,
+    pub motion: f32,
     fonts: HashMap<i32, HFONT>,
     bg: u32,
     panel: u32,
@@ -41,6 +42,22 @@ pub struct Canvas {
     txt: u32,
     dim: u32,
     line: u32,
+}
+pub fn sidebar_width(w: i32) -> i32 {
+    (w / 5).clamp(228, 340)
+}
+pub fn effect_rows(h: i32) -> usize {
+    ((h - 469) / 52).max(1) as usize
+}
+fn blend(a: u32, b: u32, t: f32) -> u32 {
+    [0, 8, 16]
+        .iter()
+        .map(|&s| {
+            let v = ((a >> s) & 255u32) as f32;
+            let end = ((b >> s) & 255u32) as f32;
+            ((v + (end - v) * t) as u32) << s
+        })
+        .sum()
 }
 const PURPLE: u32 = 0x6641ec;
 impl Drop for Canvas {
@@ -57,7 +74,7 @@ impl Canvas {
         let [bg, panel, cell, txt, dim, line] = if light {
             [0xf2f4fc, 0xffffff, 0xe6eafa, 0x151d3c, 0x465482, 0xd3dbf2]
         } else {
-            [0x0c111d, 0x151c2b, 0x20283c, 0xf0f4ff, 0xa7b3d4, 0x29354d]
+            [0x0b1020, 0x131b30, 0x202c47, 0xf0f4ff, 0xa7b3d4, 0x29354d]
         };
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
@@ -65,6 +82,7 @@ impl Canvas {
         Self {
             dc,
             hover,
+            motion: 1.,
             hits: vec![],
             fonts: HashMap::new(),
             bg,
@@ -131,7 +149,14 @@ impl Canvas {
             || s.chars()
                 .next()
                 .is_some_and(|c| ('\u{e001}'..='\u{f8ff}').contains(&c));
-        let key = if icon { -size } else { size };
+        let fa = s.chars().any(|c| ('\u{600}'..='\u{6ff}').contains(&c));
+        let key = if icon {
+            -size
+        } else if fa {
+            size + 100
+        } else {
+            size
+        };
         unsafe {
             let f = *self.fonts.entry(key).or_insert_with(|| {
                 CreateFontW(
@@ -139,7 +164,7 @@ impl Canvas {
                     0,
                     0,
                     0,
-                    if size >= 18 && !icon { 600 } else { 400 },
+                    if size >= 17 && !icon && !fa { 600 } else { 400 },
                     0,
                     0,
                     0,
@@ -150,6 +175,10 @@ impl Canvas {
                     0,
                     wide(if icon {
                         "Segoe MDL2 Assets"
+                    } else if fa {
+                        "Tahoma"
+                    } else if size >= 17 {
+                        "Segoe UI Semibold"
                     } else {
                         "Segoe UI"
                     })
@@ -174,7 +203,13 @@ impl Canvas {
                     | DT_NOPREFIX
                     | DT_SINGLELINE
                     | DT_VCENTER
-                    | if left { DT_LEFT } else { DT_CENTER },
+                    | if left && fa {
+                        DT_RIGHT | DT_RTLREADING
+                    } else if left {
+                        DT_LEFT
+                    } else {
+                        DT_CENTER
+                    },
             );
             SelectObject(self.dc, old);
         }
@@ -184,13 +219,36 @@ impl Canvas {
         self.hits.push(b);
         let hot = self.hover == Some(a);
         let color = if hot {
-            0x7358ea
+            blend(
+                if active { PURPLE } else { self.cell },
+                0x7455ee,
+                self.motion,
+            )
         } else if active {
             PURPLE
         } else {
             self.cell
         };
-        self.rect(x, y, w, h, 15, color);
+        let rise = if hot { (self.motion * 2.) as i32 } else { 0 };
+        let y = y - rise;
+        self.rect(
+            x,
+            y + 2,
+            w,
+            h,
+            17,
+            if active || hot { 0x423697 } else { self.line },
+        );
+        self.rect(x, y, w, h, 17, color);
+        if a == Open && s.starts_with('\u{e8b7}') {
+            let cx = x + w / 2;
+            let cy = y + h / 2;
+            let fg = if hot { 0xffffff } else { self.txt };
+            self.rect(cx - 13, cy - 10, 12, 8, 4, fg);
+            self.rect(cx - 13, cy - 7, 26, 17, 5, fg);
+            self.rect(cx - 12, cy - 4, 24, 2, 0, color);
+            return;
+        }
         let glyph = s.chars().count() == 1;
         self.label(
             x,
@@ -198,7 +256,17 @@ impl Canvas {
             w,
             h,
             s,
-            if glyph { 19 } else { 15 },
+            if glyph {
+                if h >= 46 {
+                    26
+                } else {
+                    20
+                }
+            } else if w >= 100 {
+                17
+            } else {
+                15
+            },
             if a == Record {
                 0xff474e
             } else if hot || active {
@@ -220,7 +288,7 @@ impl Canvas {
     }
     // Update only the transport, meters and playhead between full paints.
     pub fn transport(&mut self, e: &Editor, w: i32, h: i32) -> Option<i32> {
-        let x = 56 + 11 * ((w - 427) / 11).clamp(39, 59);
+        let x = 56 + 11 * ((w - 427) / 11).clamp(39, 68);
         self.rect(x, 64, 142, 46, 16, self.bg);
         self.label(x, 64, 142, 46, &time(e.pos()), 19, self.txt, false);
         let height = h - 406;
@@ -237,7 +305,7 @@ impl Canvas {
         if pos < e.start || pos > e.start + e.span || e.span == 0 || e.fx.is_some() {
             return None;
         }
-        let left = if w < 1180 { 218 } else { 258 };
+        let left = sidebar_width(w) + 13;
         let x = left + ((pos - e.start) * (w - 126 - left).max(0) as u64 / e.span) as i32;
         self.rect(x, 220, 2, height + 10, 0, 0xc653ff);
         for i in 0..9 {
@@ -247,7 +315,7 @@ impl Canvas {
     }
     pub fn draw(&mut self, e: &Editor, w: i32, h: i32, icon: HICON) {
         let tr = |en, fa| e.tr(en, fa);
-        let l = if w < 1180 { 205 } else { 245 };
+        let l = sidebar_width(w);
         let right = w - 113;
         let ww = right - l;
         self.rect(0, 0, w, h, 0, self.bg);
@@ -274,13 +342,13 @@ impl Canvas {
             }
             self.label(x, 5, 74, 40, s, 16, self.dim, false);
         }
-        self.btn(Hit(Lang, w - 128, 8, 57, 33), tr("فارسی", "EN"), false);
-        self.btn(Hit(Theme, w - 62, 8, 48, 33), "", false);
+        self.btn(Hit(Lang, w - 136, 5, 65, 39), tr("فارسی", "EN"), false);
+        self.btn(Hit(Theme, w - 62, 5, 48, 39), "", false);
         self.rect(12, 51, w - 24, 72, 24, self.panel);
         let mut x = 24;
-        let bw = ((w - 427) / 11).clamp(39, 59);
+        let bw = ((w - 427) / 11).clamp(39, 68);
         for (i, (a, s)) in [
-            (Open, "\u{e8da}"),
+            (Open, "\u{e8b7}"),
             (Save, ""),
             (Play, ""),
             (Pause, ""),
@@ -299,7 +367,7 @@ impl Canvas {
                 x += 9
             }
             self.btn(
-                Hit(a, x, 64, bw - 4, 46),
+                Hit(a, x, 59, bw - 5, 56),
                 s,
                 match a {
                     Play => e.playing && !e.recording && !e.state.pause.load(Relaxed),
@@ -319,77 +387,150 @@ impl Canvas {
             e.state.volume.load(Relaxed) as f32 / 100.,
         );
         self.btn(
-            Hit(Export, w - 124, 64, 98, 46),
+            Hit(Export, w - 130, 59, 105, 56),
             tr("↑  Export", "خروجی"),
             true,
         );
-        self.rect(12, 136, l - 23, 173, 22, self.panel);
+        self.rect(12, 136, l - 23, 210, 26, self.panel);
         self.label(
-            26,
-            139,
-            l - 114,
-            40,
+            28,
+            140,
+            l - 125,
+            49,
             tr("Files", "فایل‌ها"),
-            18,
+            21,
             self.txt,
             true,
         );
-        for (x, d, s) in [(l - 85, -1, ""), (l - 51, 1, "")] {
-            self.btn(Hit(Files(d), x, 145, 30, 27), s, false)
+        for (x, d, s) in [(l - 108, -1, ""), (l - 63, 1, "")] {
+            self.btn(Hit(Files(d), x, 144, 40, 40), s, false)
         }
-        for (row, (j, t)) in e.p.iter().enumerate().skip(e.files).take(3).enumerate() {
-            let y = 181 + row as i32 * 40;
-            let a = Track(j);
-            self.hits.push(Hit(a, 19, y, l - 38, 38));
-            if j == e.idx || self.hover == Some(a) {
-                self.rect(
-                    19,
-                    y,
-                    l - 38,
-                    38,
-                    12,
-                    if j == e.idx { 0x493995 } else { self.cell },
-                )
-            }
-            let c = if j == e.idx { 0xffffff } else { self.txt };
-            self.label(23, y, 30, 38, if t.mute { "" } else { "" }, 15, c, false);
-            self.label(56, y, l - 80, 38, &t.name, 15, c, true);
-        }
-        self.rect(12, 319, l - 23, h - 376, 22, self.panel);
-        self.label(
-            26,
-            323,
-            l - 116,
-            41,
-            tr("Effects", "افکت‌ها"),
-            18,
-            self.txt,
-            true,
-        );
-        for (x, d, s) in [(l - 85, -4, ""), (l - 51, 4, "")] {
-            self.btn(Hit(Scroll(d), x, 330, 30, 27), s, false)
-        }
-        for (r, (j, (en, fa))) in fx::NAMES.iter().enumerate().skip(e.scroll).enumerate() {
-            let y = 368 + 38 * r as i32;
-            if y + 37 > h - 60 {
-                break;
-            }
-            let a = Effect(j);
-            self.hits.push(Hit(a, 19, y, l - 38, 36));
-            if self.hover == Some(a) || e.fx == Some(j) {
-                self.rect(19, y, l - 38, 36, 10, self.cell)
-            }
-            self.label(
-                22,
-                y,
-                34,
-                36,
-                ["", "", "", "", "", "", ""][j % 7],
-                16,
-                self.dim,
+        if e.p.is_empty() {
+            self.btn(
+                Hit(Open, 24, 201, l - 47, 54),
+                tr("+  Open audio", "باز کردن صدا"),
                 false,
             );
-            self.label(61, y, l - 80, 36, tr(en, fa), 16, self.txt, true);
+            self.btn(
+                Hit(AddMusic, 24, 266, l - 47, 54),
+                tr("+  Background", "افزودن پس‌زمینه"),
+                false,
+            );
+        }
+        for (r, (j, t)) in e.p.iter().enumerate().skip(e.files).take(3).enumerate() {
+            let y = 192 + 50 * r as i32;
+            let act = Track(j);
+            let active = e.idx == j;
+            self.hits.push(Hit(act, 21, y, l - 41, 46));
+            let hot = self.hover == Some(act);
+            let fill = if active { 0x5341b6 } else { self.cell };
+            self.rect(
+                21,
+                y,
+                l - 41,
+                46,
+                16,
+                if hot {
+                    blend(fill, 0x6451d8, self.motion)
+                } else {
+                    fill
+                },
+            );
+            let c = if hot || active { 0xffffff } else { self.txt };
+            self.label(
+                26,
+                y,
+                36,
+                46,
+                if t.mute {
+                    ""
+                } else if t.background {
+                    ""
+                } else {
+                    ""
+                },
+                21,
+                c,
+                false,
+            );
+            self.label(66, y, l - 99, 46, &t.name, 17, c, true);
+            if t.background {
+                self.rect(21, y + 9, 4, 28, 4, 0x36dbd9)
+            }
+        }
+        self.rect(12, 356, l - 23, h - 413, 26, self.panel);
+        self.label(
+            28,
+            360,
+            l - 125,
+            47,
+            tr("Effects", "افکت‌ها"),
+            21,
+            self.txt,
+            true,
+        );
+        for (x, d, s) in [(l - 108, -3, ""), (l - 63, 3, "")] {
+            self.btn(Hit(Scroll(d), x, 362, 40, 40), s, false)
+        }
+        let count = effect_rows(h);
+        let offset = e.scroll.min(fx::NAMES.len().saturating_sub(count));
+        for (r, (j, (en, fa))) in fx::NAMES
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(count)
+            .enumerate()
+        {
+            let y = 411 + 52 * r as i32;
+            let a = Effect(j);
+            let hot = self.hover == Some(a);
+            let active = e.fx == Some(j);
+            let shade = if active { 0x5d44cd } else { self.cell };
+            let color = if hot {
+                blend(shade, 0x5541c3, self.motion)
+            } else {
+                shade
+            };
+            self.hits.push(Hit(a, 21, y, l - 43, 47));
+            self.rect(21, y, l - 43, 47, 18, color);
+            let fg = if active || hot { 0xffffff } else { self.txt };
+            let accent = [0x57c7ff, 0xb599ff, 0x6ce1ca, 0xfbaf73][j % 4];
+            self.rect(28, y + 6, 35, 35, 13, blend(0x171731, accent, 0.17));
+            let glyph = [
+                "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+                "", "", "", "", "",
+            ][j];
+            if matches!(j, 0 | 2 | 3 | 9 | 11 | 14 | 20) {
+                for k in 0..5 {
+                    let bar = 5 + ((k * 7 + j as i32 * 5) % 18);
+                    self.rect(34 + 5 * k, y + 23 - bar / 2, 3, bar, 3, accent)
+                }
+            } else {
+                self.label(28, y + 6, 35, 35, glyph, 18, accent, false)
+            }
+            let shift = if hot { (4. * self.motion) as i32 } else { 0 };
+            self.label(
+                73 + shift,
+                y,
+                l - 103 - shift,
+                47,
+                tr(en, fa),
+                if l >= 260 { 18 } else { 16 },
+                fg,
+                true,
+            );
+        }
+        if count < fx::NAMES.len() {
+            let track = count as i32 * 52;
+            let length = fx::NAMES.len() as i32;
+            self.rect(
+                l - 18,
+                411 + offset as i32 * track / length,
+                3,
+                (track * count as i32 / length).max(12),
+                3,
+                0x856afe,
+            )
         }
         let name =
             e.p.get(e.idx)
@@ -410,10 +551,22 @@ impl Canvas {
         if !e.p.is_empty() {
             self.btn(Hit(Open, l + 229, 139, 43, 38), "+", false)
         }
+        let space = right - l - 283;
+        let part = (space / 3).min(158);
         self.btn(
-            Hit(Listen, right - 111, 140, 110, 34),
-            tr("Play mix", "پخش میکس"),
+            Hit(AddMusic, right - 3 * part, 138, part - 6, 40),
+            tr("+ Music", "+ موسیقی"),
             false,
+        );
+        self.btn(
+            Hit(Listen, right - 2 * part, 138, part - 6, 40),
+            tr("Play mix", "پخش میکس"),
+            e.mix && e.playing,
+        );
+        self.btn(
+            Hit(Mix, right - part, 138, part, 40),
+            tr("Export mix", "خروجی میکس"),
+            true,
         );
         let top = 220;
         let bot = h - 176;
@@ -620,10 +773,23 @@ impl Canvas {
                 false,
             );
             self.btn(Hit(Offset(1), l + 460, bot + 6, 35, 33), "+", false);
+            let part = ((w - l - 530) / 2).min(174);
+            self.btn(
+                Hit(Background, l + 505, bot + 5, part, 35),
+                tr("Background", "پس‌زمینه"),
+                t.background,
+            );
+            if t.background {
+                self.btn(
+                    Hit(Duck, l + 514 + part, bot + 5, part, 35),
+                    tr("Auto duck", "کاهش خودکار"),
+                    t.duck,
+                );
+            }
         }
         self.rect(l, h - 130, w - l - 12, 70, 20, self.panel);
         for (i, (a, s)) in [(In, ""), (Out, ""), (Fit, "")].into_iter().enumerate() {
-            self.btn(Hit(a, l + 11 + i as i32 * 46, h - 115, 41, 40), s, false)
+            self.btn(Hit(a, l + 8 + i as i32 * 50, h - 120, 46, 50), s, false)
         }
         let x = l + 162;
         let size = w - x - 82;
@@ -647,10 +813,46 @@ impl Canvas {
             self.rect(a, y, b, 2, 0, 0xbb6afa)
         }
         self.hits.push(Hit(Overview, x, h - 116, size, 42));
-        self.btn(Hit(Spec, w - 69, h - 115, 45, 40), "", e.spec);
+        self.btn(Hit(Spec, w - 72, h - 120, 50, 50), "", e.spec);
         self.rect(12, h - 48, w - 24, 40, 15, self.panel);
+        let hint = self.hover.and_then(|a| {
+            if let Some(msg) = e.unavailable(a) {
+                return Some(msg);
+            }
+            Some(match a {
+                Open => tr("Open audio  ·  Ctrl+O", "باز کردن صدا  ·  Ctrl+O"),
+                Save => tr("Save project  ·  Ctrl+S", "ذخیره پروژه  ·  Ctrl+S"),
+                Play => tr("Play track  ·  Space", "پخش ترک  ·  Space"),
+                Pause => tr("Pause / resume  ·  Space", "مکث یا ادامه  ·  Space"),
+                Stop => tr("Stop  ·  Esc", "توقف  ·  Esc"),
+                Record => tr("Record  ·  R", "ضبط  ·  R"),
+                Cut => tr("Cut  ·  Ctrl+X", "برش  ·  Ctrl+X"),
+                Copy => tr("Copy  ·  Ctrl+C", "کپی  ·  Ctrl+C"),
+                Paste => tr("Paste  ·  Ctrl+V", "چسباندن  ·  Ctrl+V"),
+                Undo => tr("Undo  ·  Ctrl+Z", "واگرد  ·  Ctrl+Z"),
+                Redo => tr("Redo  ·  Ctrl+Y", "بازانجام  ·  Ctrl+Y"),
+                AddMusic => tr(
+                    "Add background music  ·  Ctrl+B",
+                    "افزودن موسیقی پس‌زمینه  ·  Ctrl+B",
+                ),
+                Background => tr(
+                    "Switch between voice and background",
+                    "تغییر نقش ترک به صدای اصلی یا پس‌زمینه",
+                ),
+                Duck => tr(
+                    "Lower the music during speech",
+                    "کاهش خودکار موسیقی هنگام صحبت",
+                ),
+                Export => tr("Export this track only", "خروجی فقط از ترک انتخابی"),
+                Mix => tr("Export all audible tracks", "خروجی از همه ترک‌های فعال"),
+                Spec => tr("Spectrum / waveform  ·  S", "طیف یا موج  ·  S"),
+                _ => return None,
+            })
+        });
         let status = if e.busy {
             tr("Processing…", "در حال پردازش…")
+        } else if let Some(hint) = hint {
+            hint
         } else if !e.status.is_empty() {
             &e.status
         } else if e.analyzing {
@@ -681,6 +883,7 @@ impl Canvas {
             let y = top + 5;
             let (en, fa) = fx::NAMES[j];
             let extra = if j == 1 { 99 } else { 0 };
+            self.hits.push(Hit(Panel, x - 1, y - 1, 404, 184 + extra));
             self.rect(x - 1, y - 1, 404, 184 + extra, 21, 0x8866ff);
             self.rect(x, y, 402, 182 + extra, 20, self.panel);
             self.label(x + 16, y + 5, 255, 37, tr(en, fa), 19, self.txt, true);

@@ -11,6 +11,10 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     Listen,
+    AddMusic,
+    Background,
+    Duck,
+    Panel,
     Open,
     Save,
     Load,
@@ -315,6 +319,52 @@ impl Editor {
             let _ = tx.send(stream(input, p, &s).map(Event::Ended));
         });
     }
+    pub fn unavailable(&self, act: Act) -> Option<&'static str> {
+        if self.busy {
+            return Some(self.tr("Processing…", "در حال پردازش…"));
+        }
+        if self.playing && !matches!(act, Volume | Stop | Pause | Play) {
+            return Some(self.tr("Stop playback first", "ابتدا پخش را متوقف کنید"));
+        }
+        let selected = self.a < self.b;
+        match act {
+            Pause if !self.playing || self.recording => {
+                Some(self.tr("Play audio to pause it", "ابتدا پخش را شروع کنید"))
+            }
+            Stop if !self.playing => Some(self.tr("Nothing playing", "پخش متوقف است")),
+            Undo if self.undo.is_empty() => {
+                Some(self.tr("No changes to undo", "تغییری برای واگرد نیست"))
+            }
+            Redo if self.redo.is_empty() => {
+                Some(self.tr("Nothing to redo", "موردی برای بازانجام نیست"))
+            }
+            Cut | Copy | Delete if !selected => Some(self.tr(
+                "Drag on the wave to select audio",
+                "بخشی از موج را انتخاب کنید",
+            )),
+            Paste if self.clip.is_empty() => {
+                Some(self.tr("Copy or cut audio first", "ابتدا بخشی را کپی یا برش دهید"))
+            }
+            Join if self.p.len() < 2 => {
+                Some(self.tr("Add another track first", "یک ترک دیگر اضافه کنید"))
+            }
+            Duck if !self.p.get(self.idx).is_some_and(|t| t.background) => {
+                Some(self.tr("Choose a background track", "ترک پس‌زمینه را انتخاب کنید"))
+            }
+            Open | AddMusic | Record | Lang | Theme | Help | Menu(_) | Load | Scroll(_)
+            | Volume | Undo | Redo => None,
+            _ if self.p.is_empty() => {
+                Some(self.tr("Open or record audio first", "ابتدا صدا باز یا ضبط کنید"))
+            }
+            Play | Export | Effect(_) | Apply | Preview if self.len() == 0 => {
+                Some(self.tr("Empty track", "ترک خالی است"))
+            }
+            Listen | Mix if self.p.iter().all(|t| t.mute || t.len() == 0) => {
+                Some(self.tr("Unmute a track first", "صدای یک ترک را فعال کنید"))
+            }
+            _ => None,
+        }
+    }
     pub fn act(&mut self, act: Act, path: Option<PathBuf>) {
         self.status.clear();
         if self.busy {
@@ -334,6 +384,29 @@ impl Editor {
         let i = self.idx;
         let (a, b) = (self.a, self.b);
         match act {
+            AddMusic => {
+                if let Some(path) = path {
+                    self.job(move || {
+                        let mut t = import(&path)?;
+                        t.background = true;
+                        t.duck = true;
+                        t.gain = 0.25;
+                        Ok(Event::Added(vec![t]))
+                    })
+                }
+            }
+            Background | Duck if !self.p.is_empty() => {
+                self.remember();
+                let t = &mut self.p[i];
+                if act == Background {
+                    t.background = !t.background;
+                    t.duck = t.background;
+                    t.gain = if t.background { 0.25 } else { 1. };
+                } else if t.background {
+                    t.duck = !t.duck
+                }
+                self.changed(false)
+            }
             Open | Load => {
                 if let Some(p) = path {
                     self.open(vec![p])
@@ -390,7 +463,7 @@ impl Editor {
                 self.files = self
                     .files
                     .saturating_add_signed(d as isize)
-                    .min(self.p.len().saturating_sub(1))
+                    .min(self.p.len().saturating_sub(3))
             }
             _ if self.p.is_empty() => (),
             Track(j) if j < self.p.len() => {
@@ -410,7 +483,14 @@ impl Editor {
                 let (start, end) = if a != b {
                     (a, b)
                 } else {
-                    (self.cursor, self.len())
+                    (
+                        if self.cursor >= self.len() {
+                            0
+                        } else {
+                            self.cursor
+                        },
+                        self.len(),
+                    )
                 };
                 self.play(vec![self.p[i].region(start, end)], false, start, false)
             }

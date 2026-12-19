@@ -41,13 +41,14 @@ struct App {
     drag: Option<Hit>,
     anchor: Option<u64>,
     closing: bool,
+    hover_at: Option<std::time::Instant>,
 }
 thread_local! {static APP:RefCell<App>=RefCell::default();}
 unsafe fn dialog(hwnd: HWND, a: Act) -> Option<PathBuf> {
     let save = matches!(a, Save | Export | Mix);
     let filter=wide(match a{
 Save|Load=>"Voice Editor project\0*.ve\0",
-Open=>"Audio\0*.wav;*.mp3;*.ogg;*.flac;*.aac;*.m4a;*.opus;*.wma\0All files\0*.*\0",
+Open|AddMusic=>"Audio\0*.wav;*.mp3;*.ogg;*.flac;*.aac;*.m4a;*.opus;*.wma\0All files\0*.*\0",
 _=>"WAV float\0*.wav\0MP3\0*.mp3\0FLAC\0*.flac\0OGG Vorbis\0*.ogg\0AAC\0*.aac\0M4A\0*.m4a\0"});
     let mut path = vec![0u16; 32768];
     let ext = wide(if matches!(a, Save | Load) {
@@ -118,6 +119,21 @@ fn entries(i: usize) -> Vec<(Act, &'static str, &'static str)> {
             .map(|(i, (en, fa))| (Effect(i), *en, *fa))
             .collect(),
         4 => vec![
+            (
+                AddMusic,
+                "Add background music    Ctrl+B",
+                "افزودن موسیقی پس‌زمینه",
+            ),
+            (
+                Background,
+                "Toggle background role",
+                "تغییر نقش ترک به پس‌زمینه یا اصلی",
+            ),
+            (
+                Duck,
+                "Toggle automatic ducking",
+                "کاهش خودکار موسیقی هنگام صحبت",
+            ),
             (Listen, "Play mix    M", "پخش میکس"),
             (Mix, "Export mix", "خروجی میکس"),
             (Mute, "Toggle mute", "قطع یا وصل ترک"),
@@ -128,6 +144,12 @@ fn entries(i: usize) -> Vec<(Act, &'static str, &'static str)> {
     }
 }
 impl App {
+    fn motion(&self) -> f32 {
+        let t = self
+            .hover_at
+            .map_or(1., |v| (v.elapsed().as_secs_f32() / 0.18).min(1.));
+        1. - (1. - t).powi(3)
+    }
     unsafe fn action(&mut self, hwnd: HWND, mut a: Act) {
         if self.e.busy {
             return;
@@ -150,11 +172,18 @@ impl App {
             }
             a = items[choice as usize - 1].0;
         }
+        if a == Panel {
+            return;
+        }
+        if let Some(reason) = self.e.unavailable(a) {
+            self.e.status = reason.into();
+            return;
+        }
         if a == Help {
             MessageBoxW(hwnd,wide(self.e.tr("Drop audio or press Ctrl+O. Drag across the waveform to select. Space plays or pauses, Esc stops, R records. Use + / − to zoom around the cursor. Drag the overview to scroll. Mix uses every unmuted track. Project media stays in LocalAppData.","صدا را رها کنید یا Ctrl+O بزنید. برای انتخاب روی موج بکشید. فاصله برای پخش و مکث، Esc برای توقف و R برای ضبط است. برای جابه‌جایی، روی نمای پایین بکشید. فایل‌های پروژه در پوشه محلی برنامه می‌مانند.")).as_ptr(),wide("Voice Editor").as_ptr(),MB_OK);
             return;
         }
-        let path = if matches!(a, Save | Open | Load | Export | Mix) {
+        let path = if matches!(a, Save | Open | AddMusic | Load | Export | Mix) {
             if matches!(a, Export | Mix) && self.e.p.is_empty() {
                 return;
             }
@@ -180,6 +209,7 @@ impl App {
             let bmp = CreateCompatibleBitmap(dc, w, height);
             let old = SelectObject(mem, bmp);
             let mut c = Canvas::new(mem, self.hover, self.e.light);
+            c.motion = self.motion();
             c.draw(
                 &self.e,
                 w,
@@ -221,7 +251,10 @@ impl App {
             }
             WM_TIMER => {
                 let active = self.e.playing && !self.e.analyzing;
-                let dirty = self.e.poll();
+                let dirty = self.e.poll() || self.hover_at.is_some();
+                if self.motion() >= 1. {
+                    self.hover_at = None;
+                }
                 if active && self.e.playing && !self.closing && IsIconic(h) == 0 {
                     if let Some(bg) = self.backdrop.as_mut() {
                         let dc = GetDC(h);
@@ -283,6 +316,13 @@ impl App {
                 if msg == WM_MOUSEMOVE && self.hover == hover && self.drag.is_none() {
                     return Some(0);
                 }
+                if self.hover != hover {
+                    self.hover_at = if matches!(hover, None | Some(Wave | Overview | Panel)) {
+                        None
+                    } else {
+                        Some(std::time::Instant::now())
+                    };
+                }
                 self.hover = hover;
                 if msg == WM_LBUTTONDOWN {
                     if let Some(b) = hit {
@@ -312,13 +352,13 @@ impl App {
             WM_MOUSEWHEEL => {
                 let mut bounds = RECT::default();
                 GetClientRect(h, &mut bounds);
-                let sidebar = if bounds.right < 1180 { 205 } else { 245 };
+                let sidebar = sidebar_width(bounds.right);
                 let mut p = POINT { x, y };
                 ScreenToClient(h, &mut p);
                 let d = if (w >> 16) as i16 > 0 { -1 } else { 1 };
                 self.action(
                     h,
-                    if p.x < sidebar && p.y > 319 {
+                    if p.x < sidebar && p.y >= 356 {
                         Scroll(d)
                     } else if p.x < sidebar {
                         Files(d)
@@ -334,6 +374,7 @@ impl App {
                 let a = if ctrl {
                     match w {
                         79 => Open,
+                        66 => AddMusic,
                         83 => Save,
                         69 => Export,
                         87 => Close,
@@ -366,6 +407,12 @@ impl App {
             }
             _ => return None,
         }
+        let mut bounds = RECT::default();
+        GetClientRect(h, &mut bounds);
+        self.e.scroll = self
+            .e
+            .scroll
+            .min(fx::NAMES.len().saturating_sub(effect_rows(bounds.bottom)));
         InvalidateRect(h, null(), 0);
         Some(0)
     }
