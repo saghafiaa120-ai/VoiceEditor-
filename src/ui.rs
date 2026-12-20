@@ -49,6 +49,19 @@ pub fn sidebar_width(w: i32) -> i32 {
 pub fn effect_rows(h: i32) -> usize {
     ((h - 469) / 52).max(1) as usize
 }
+pub fn timeline_rows(h: i32, tracks: usize) -> usize {
+    tracks.min(((h - 530) / 58).clamp(2, 4) as usize)
+}
+pub fn wave_bottom(h: i32, tracks: usize) -> i32 {
+    let rows = timeline_rows(h, tracks) as i32;
+    h - 176 - if rows == 0 { 0 } else { 40 + 40 * rows }
+}
+fn timeline_left(w: i32) -> i32 {
+    sidebar_width(w) + 154
+}
+pub fn timeline_width(w: i32) -> i32 {
+    (w - 160 - timeline_left(w)).max(1)
+}
 fn blend(a: u32, b: u32, t: f32) -> u32 {
     [0, 8, 16]
         .iter()
@@ -149,7 +162,10 @@ impl Canvas {
             || s.chars()
                 .next()
                 .is_some_and(|c| ('\u{e001}'..='\u{f8ff}').contains(&c));
-        let fa = s.chars().any(|c| ('\u{600}'..='\u{6ff}').contains(&c));
+        let fa = s
+            .chars()
+            .find(|c| c.is_alphabetic())
+            .is_some_and(|c| ('\u{600}'..='\u{6ff}').contains(&c));
         let key = if icon {
             -size
         } else if fa {
@@ -164,21 +180,19 @@ impl Canvas {
                     0,
                     0,
                     0,
-                    if size >= 17 && !icon && !fa { 600 } else { 400 },
+                    if size >= 19 && !icon { 600 } else { 400 },
                     0,
                     0,
                     0,
-                    1,
-                    0,
-                    0,
-                    5,
+                    DEFAULT_CHARSET as u32,
+                    OUT_TT_PRECIS as u32,
+                    CLIP_DEFAULT_PRECIS as u32,
+                    ANTIALIASED_QUALITY as u32,
                     0,
                     wide(if icon {
                         "Segoe MDL2 Assets"
                     } else if fa {
                         "Tahoma"
-                    } else if size >= 17 {
-                        "Segoe UI Semibold"
                     } else {
                         "Segoe UI"
                     })
@@ -203,8 +217,9 @@ impl Canvas {
                     | DT_NOPREFIX
                     | DT_SINGLELINE
                     | DT_VCENTER
+                    | if fa { DT_RTLREADING } else { 0 }
                     | if left && fa {
-                        DT_RIGHT | DT_RTLREADING
+                        DT_RIGHT
                     } else if left {
                         DT_LEFT
                     } else {
@@ -286,12 +301,182 @@ impl Canvas {
         self.rect(l, y - 2, a, 5, 5, 0xa575ff);
         self.rect(l + a - 6, y - 6, 13, 13, 13, 0xc3cfff);
     }
+    fn timeline(&mut self, e: &Editor, w: i32, h: i32) {
+        let rows = timeline_rows(h, e.p.len());
+        if rows == 0 {
+            return;
+        }
+        let l = sidebar_width(w);
+        let y = wave_bottom(h, e.p.len()) + 4;
+        let left = timeline_left(w);
+        let width = timeline_width(w);
+        let span = e.timeline_span();
+        let px = |f: u64| left + (f as f64 * f64::from(width) / span as f64).round() as i32;
+        let first = e.timeline_first.min(e.p.len() - rows);
+        let end = crate::audio::mix_end(&e.p);
+        self.rect(l, y, w - l - 12, 32 + 40 * rows as i32, 14, self.panel);
+        self.label(
+            l + 8,
+            y,
+            132,
+            30,
+            e.tr("Timeline", "تایم‌لاین"),
+            16,
+            self.txt,
+            true,
+        );
+        for tick in 0..=4 {
+            let time = span * tick / 4;
+            let x = px(time);
+            self.rect(x, y + 24, 1, 7, 0, self.dim);
+            self.label(
+                (x - 40).clamp(left, (left + width - 80).max(left)),
+                y,
+                80,
+                24,
+                &crate::ui::time(time),
+                13,
+                self.dim,
+                false,
+            );
+        }
+        if e.p.len() > rows {
+            self.btn(Hit(TimelineScroll(-1), w - 153, y + 2, 30, 26), "↑", false);
+            self.btn(Hit(TimelineScroll(1), w - 119, y + 2, 30, 26), "↓", false);
+        }
+        self.label(
+            w - 86,
+            y,
+            65,
+            30,
+            e.tr("Volume", "بلندی صدا"),
+            13,
+            self.dim,
+            false,
+        );
+        for (row, t) in e.p.iter().skip(first).take(rows).enumerate() {
+            let i = first + row;
+            let yy = y + 32 + 40 * row as i32;
+            self.rect(
+                l + 4,
+                yy,
+                w - l - 20,
+                37,
+                8,
+                if i == e.idx { self.cell } else { self.bg },
+            );
+            self.hits.push(Hit(Track(i), l + 6, yy, 139, 37));
+            self.label(l + 10, yy, 128, 20, &t.name, 15, self.txt, true);
+            self.label(
+                l + 10,
+                yy + 18,
+                128,
+                18,
+                &format!(
+                    "{}  {}",
+                    time(t.offset),
+                    if t.background {
+                        e.tr("Music", "موسیقی")
+                    } else {
+                        e.tr("Audio", "صدا")
+                    }
+                ),
+                13,
+                self.dim,
+                true,
+            );
+            self.rect(left, yy + 17, width, 2, 0, self.line);
+            let start = px(t.offset).min(left + width - 5);
+            let source_end = t.offset + t.len();
+            let finish = px(source_end).max(start + 5).min(left + width);
+            let color = if t.mute {
+                0x4e586a
+            } else if t.background {
+                0x216860
+            } else {
+                0x514197
+            };
+            let audible_end = if t.background { end } else { source_end };
+            let tail = px(audible_end).clamp(start + 5, left + width);
+            self.rect(start, yy + 3, finish.max(tail) - start, 31, 7, 0x444a5c);
+            self.rect(start, yy + 3, finish.min(tail) - start, 31, 7, color);
+            if tail > finish {
+                self.rect(finish, yy + 7, tail - finish, 23, 4, color);
+            }
+            self.rect(
+                start,
+                yy + 5,
+                3,
+                27,
+                2,
+                if t.background { 0x6fdccc } else { 0xc2afff },
+            );
+            if let Some(peaks) = e.lane_peaks.get(&t.clips).filter(|p| !p.is_empty()) {
+                let period = t.len().max(1);
+                for x in (start + 4..tail - 1).step_by(3) {
+                    let frame = ((x - start) as f64 * span as f64 / width as f64) as u64 % period;
+                    let bin = (frame as f64 * peaks.len() as f64 / period as f64) as usize;
+                    let peak = peaks[bin.min(peaks.len() - 1)];
+                    let amp = (peak[0].max(peak[1]).min(1.).sqrt() * 12.) as i32;
+                    self.rect(
+                        x,
+                        yy + 18 - amp,
+                        2,
+                        2 * amp + 1,
+                        0,
+                        if t.background { 0x8be4c8 } else { 0xc6b7ff },
+                    );
+                }
+            }
+            self.hits.push(Hit(
+                MoveTrack(i),
+                start,
+                yy + 2,
+                finish.max(tail) - start,
+                33,
+            ));
+            self.slider(
+                Hit(TrackGain(i), w - 148, yy + 2, 77, 32),
+                (t.gain / 2.).min(1.),
+            );
+            self.label(
+                w - 66,
+                yy,
+                50,
+                37,
+                &format!("{:.0}%", 100. * t.gain),
+                14,
+                self.txt,
+                false,
+            );
+        }
+    }
+    pub fn timeline_cursor(&self, e: &Editor, w: i32, h: i32) -> Option<i32> {
+        if e.fx.is_some() || e.recording {
+            return None;
+        }
+        let track = e.p.get(e.idx)?;
+        let pos = if e.playing && e.mix {
+            e.pos()
+        } else {
+            track.offset + e.pos()
+        };
+        let span = e.timeline_span();
+        if pos > span {
+            return None;
+        }
+        let x =
+            timeline_left(w) + (pos as f64 * timeline_width(w) as f64 / span as f64).round() as i32;
+        let y = wave_bottom(h, e.p.len()) + 29;
+        self.rect(x, y, 2, h - 180 - y, 0, 0xd18aff);
+        Some(x)
+    }
     // Update only the transport, meters and playhead between full paints.
     pub fn transport(&mut self, e: &Editor, w: i32, h: i32) -> Option<i32> {
-        let x = 56 + 11 * ((w - 427) / 11).clamp(39, 68);
+        let x = 56 + 9 * ((w - 427) / 9).clamp(39, 68);
         self.rect(x, 64, 142, 46, 16, self.bg);
         self.label(x, 64, 142, 46, &time(e.pos()), 19, self.txt, false);
-        let height = h - 406;
+        let height = wave_bottom(h, e.p.len()) - 230;
         for j in 0..2 {
             let x = w - 90 + j * 21;
             self.rect(x, 220, 13, height, 0, self.bg);
@@ -301,7 +486,11 @@ impl Canvas {
                 self.rect(x, 220 + y, 13, b * height / 60 - y, 0, c);
             }
         }
-        let pos = e.pos();
+        let pos = if e.mix {
+            e.pos().checked_sub(e.p.get(e.idx)?.offset)?
+        } else {
+            e.pos()
+        };
         if pos < e.start || pos > e.start + e.span || e.span == 0 || e.fx.is_some() {
             return None;
         }
@@ -346,13 +535,15 @@ impl Canvas {
         self.btn(Hit(Theme, w - 62, 5, 48, 39), "", false);
         self.rect(12, 51, w - 24, 72, 24, self.panel);
         let mut x = 24;
-        let bw = ((w - 427) / 11).clamp(39, 68);
+        let bw = ((w - 427) / 9).clamp(39, 68);
         for (i, (a, s)) in [
             (Open, "\u{e8b7}"),
             (Save, ""),
-            (Play, ""),
-            (Pause, ""),
-            (Stop, ""),
+            if e.playing {
+                (Stop, "")
+            } else {
+                (Play, "")
+            },
             (Record, ""),
             (Cut, ""),
             (Copy, ""),
@@ -363,15 +554,14 @@ impl Canvas {
         .into_iter()
         .enumerate()
         {
-            if [2, 6, 9].contains(&i) {
+            if [2, 4, 7].contains(&i) {
                 x += 9
             }
             self.btn(
                 Hit(a, x, 59, bw - 5, 56),
                 s,
                 match a {
-                    Play => e.playing && !e.recording && !e.state.pause.load(Relaxed),
-                    Pause => e.playing && e.state.pause.load(Relaxed),
+                    Stop => true,
                     Record => e.recording,
                     _ => false,
                 },
@@ -548,19 +738,20 @@ impl Canvas {
             if e.p.is_empty() { "+" } else { "×" },
             false,
         );
-        if !e.p.is_empty() {
-            self.btn(Hit(Open, l + 229, 139, 43, 38), "+", false)
-        }
-        let space = right - l - 283;
-        let part = (space / 3).min(158);
+        let part = ((right - l - 228) / 4).min(158);
+        self.btn(
+            Hit(Open, right - 4 * part, 138, part - 6, 40),
+            tr("+ Track", "افزودن ترک"),
+            false,
+        );
         self.btn(
             Hit(AddMusic, right - 3 * part, 138, part - 6, 40),
-            tr("+ Music", "+ موسیقی"),
+            tr("+ Background", "افزودن پس‌زمینه"),
             false,
         );
         self.btn(
             Hit(Listen, right - 2 * part, 138, part - 6, 40),
-            tr("Play mix", "پخش میکس"),
+            tr("Play all tracks", "پخش همه"),
             e.mix && e.playing,
         );
         self.btn(
@@ -569,7 +760,7 @@ impl Canvas {
             true,
         );
         let top = 220;
-        let bot = h - 176;
+        let bot = wave_bottom(h, e.p.len());
         let ht = bot - top;
         self.rect(l, 181, ww, bot - 179, 16, self.line);
         self.rect(l + 1, 182, ww - 2, bot - 181, 16, self.bg);
@@ -743,6 +934,11 @@ impl Canvas {
                 }
             }
         }
+        self.timeline(e, w, h);
+        if !e.playing {
+            self.timeline_cursor(e, w, h);
+        }
+        let bot = h - 176;
         if let Some(t) = e.p.get(e.idx) {
             self.label(l, bot + 5, 61, 36, tr("Mix", "میکس"), 15, self.dim, false);
             self.slider(Hit(Gain, l + 65, bot + 8, 108, 32), t.gain / 2.);
@@ -822,6 +1018,9 @@ impl Canvas {
             Some(match a {
                 Open => tr("Open audio  ·  Ctrl+O", "باز کردن صدا  ·  Ctrl+O"),
                 Save => tr("Save project  ·  Ctrl+S", "ذخیره پروژه  ·  Ctrl+S"),
+                Play if e.p.len() > 1 && e.a == e.b => {
+                    tr("Play all tracks  ·  Space", "پخش همهٔ ترک‌ها  ·  Space")
+                }
                 Play => tr("Play track  ·  Space", "پخش ترک  ·  Space"),
                 Pause => tr("Pause / resume  ·  Space", "مکث یا ادامه  ·  Space"),
                 Stop => tr("Stop  ·  Esc", "توقف  ·  Esc"),
@@ -843,6 +1042,11 @@ impl Canvas {
                     "Lower the music during speech",
                     "کاهش خودکار موسیقی هنگام صحبت",
                 ),
+                MoveTrack(_) => tr(
+                    "Drag to move · Shift-drag for fine timing",
+                    "برای جابه‌جایی بکشید؛ برای تنظیم دقیق Shift را نگه دارید",
+                ),
+                TrackGain(_) => tr("Adjust this track’s volume", "تنظیم بلندی صدای همین ترک"),
                 Export => tr("Export this track only", "خروجی فقط از ترک انتخابی"),
                 Mix => tr("Export all audible tracks", "خروجی از همه ترک‌های فعال"),
                 Spec => tr("Spectrum / waveform  ·  S", "طیف یا موج  ·  S"),
@@ -867,7 +1071,7 @@ impl Canvas {
             514,
             40,
             &format!(
-                "{}   {} – {}     |     {}   {}",
+                "{}   \u{200e}{} – {}\u{200e}     |     {}   \u{200e}{}",
                 tr("Selection", "انتخاب"),
                 time(e.a),
                 time(e.b),
@@ -888,9 +1092,19 @@ impl Canvas {
             self.rect(x, y, 402, 182 + extra, 20, self.panel);
             self.label(x + 16, y + 5, 255, 37, tr(en, fa), 19, self.txt, true);
             self.btn(Hit(Cancel, x + 355, y + 7, 36, 32), "×", false);
-            self.slider(Hit(Level, x + 23, y + 46, 236, 32), e.level as f32 / 100.);
+            self.btn(Hit(LevelStep(-1), x + 14, y + 46, 31, 32), "−", false);
+            self.btn(Hit(LevelStep(1), x + 226, y + 46, 31, 32), "+", false);
+            self.slider(Hit(Level, x + 58, y + 46, 155, 32), e.level as f32 / 100.);
             let v = e.level as f32 / 100.;
             let value = match j {
+                0 => format!("{:.1} dB", 1. + 35. * v),
+                2 => format!("{:.1}:1", 1. + 11. * v),
+                4 | 5 => {
+                    let (a, b) = e.range();
+                    format!("{:.2} s", (b - a) as f64 * v as f64 / 48000.)
+                }
+                10 => format!("+{:.1} dB", 18. * v),
+                15 => format!("{:.1} dB", -70. + 45. * v),
                 7..=9 => format!(
                     "{:+.1} st",
                     match j {
@@ -955,7 +1169,7 @@ impl Canvas {
                 if e.playing {
                     tr("Stop", "توقف")
                 } else {
-                    tr("Preview", "پیش‌شنیدن")
+                    tr("Preview · Enter", "پیش‌شنیدن  ↵")
                 },
                 false,
             );
@@ -964,6 +1178,22 @@ impl Canvas {
                 tr("Apply", "اعمال"),
                 true,
             );
+        }
+        if e.busy {
+            let text = match e.processing {
+                AddMusic => tr("Adding background tracks…", "در حال افزودن موسیقی پس‌زمینه…"),
+                Open => tr("Loading files…", "در حال بارگذاری فایل‌ها…"),
+                Preview => tr("Preparing effect preview…", "در حال آماده‌سازی پیش‌شنیدن…"),
+                Apply => tr("Applying effect…", "در حال اعمال افکت…"),
+                Save => tr("Saving project…", "در حال ذخیرهٔ پروژه…"),
+                _ => tr("Exporting audio…", "در حال خروجی گرفتن از صدا…"),
+            };
+            let x = (w - 370) / 2;
+            let y = h / 2 - 30;
+            self.rect(x, y, 370, 60, 16, self.line);
+            self.rect(x + 1, y + 1, 368, 58, 16, self.panel);
+            self.rect(x + 12, y + 16, 4, 28, 4, 0x856afe);
+            self.label(x + 23, y, 331, 60, text, 18, self.txt, false);
         }
     }
 }

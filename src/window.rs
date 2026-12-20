@@ -24,6 +24,7 @@ struct Backdrop {
     w: i32,
     height: i32,
     cursor: Option<i32>,
+    lane_cursor: Option<i32>,
 }
 impl Drop for Backdrop {
     fn drop(&mut self) {
@@ -70,7 +71,7 @@ fn valid_extension(a: Act, path: &std::path::Path) -> bool {
         _ => true,
     }
 }
-unsafe fn dialog(hwnd: HWND, a: Act, fa: bool) -> std::io::Result<Option<PathBuf>> {
+unsafe fn dialog(hwnd: HWND, a: Act, fa: bool) -> std::io::Result<Option<Vec<PathBuf>>> {
     let title = wide(dialog_title(a, fa));
     let save = matches!(a, Save | Export | Mix);
     let filter=wide(match a{
@@ -93,6 +94,11 @@ _=>"WAV float\0*.wav\0MP3\0*.mp3\0FLAC\0*.flac\0OGG Vorbis\0*.ogg\0AAC\0*.aac\0M
         lpstrDefExt: ext.as_ptr(),
         nFilterIndex: 1,
         Flags: OFN_EXPLORER
+            | if matches!(a, Open | AddMusic) {
+                OFN_ALLOWMULTISELECT
+            } else {
+                0
+            }
             | OFN_NOCHANGEDIR
             | OFN_PATHMUSTEXIST
             | if save {
@@ -117,10 +123,19 @@ _=>"WAV float\0*.wav\0MP3\0*.mp3\0FLAC\0*.flac\0OGG Vorbis\0*.ogg\0AAC\0*.aac\0M
             )))
         };
     }
-    let path = PathBuf::from(String::from_utf16_lossy(
-        &path[..path.iter().position(|v| *v == 0).unwrap_or_default()],
-    ));
-    if !valid_extension(a, &path) {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let mut parts = path
+        .split(|&v| v == 0)
+        .take_while(|part| !part.is_empty())
+        .map(|part| PathBuf::from(OsString::from_wide(part)));
+    let Some(first) = parts.next() else {
+        return Ok(None);
+    };
+    let mut paths: Vec<_> = parts.map(|name| first.join(name)).collect();
+    if paths.is_empty() {
+        paths.push(first);
+    }
+    if paths.iter().any(|path| !valid_extension(a, path)) {
         return Err(std::io::Error::other(match (fa, a) {
             (true, Load | Save) => "پسوند پروژه باید ‎.ve باشد",
             (false, Load | Save) => "Use .ve for a project",
@@ -128,7 +143,7 @@ _=>"WAV float\0*.wav\0MP3\0*.mp3\0FLAC\0*.flac\0OGG Vorbis\0*.ogg\0AAC\0*.aac\0M
             _ => "Use WAV, MP3, FLAC, OGG, AAC or M4A",
         }));
     }
-    Ok(Some(path))
+    Ok(Some(paths))
 }
 fn entries(i: usize) -> Vec<(Act, &'static str, &'static str)> {
     match i {
@@ -242,63 +257,6 @@ impl App {
             .map_or(1., |v| (v.elapsed().as_secs_f32() / 0.18).min(1.));
         1. - (1. - t).powi(3)
     }
-    unsafe fn action(&mut self, hwnd: HWND, mut a: Act) {
-        if self.e.busy {
-            return;
-        }
-        if self.e.playing && !matches!(a, Stop | Play | Pause) {
-            return;
-        }
-        if let Menu(i) = a {
-            let items = entries(i);
-            let m = make_menu(&self.e, &items);
-            if m.is_null() {
-                self.e.status = std::io::Error::last_os_error().to_string();
-                return;
-            }
-            let mut pt = POINT {
-                x: 211 + 76 * i as i32,
-                y: 48,
-            };
-            ClientToScreen(hwnd, &mut pt);
-            let choice = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null());
-            DestroyMenu(m);
-            if choice <= 0 {
-                return;
-            }
-            let Some(item) = items.get(choice as usize - 1) else {
-                return;
-            };
-            a = item.0;
-        }
-        if a == Panel {
-            return;
-        }
-        if let Some(reason) = self.e.unavailable(a) {
-            self.e.status = reason.into();
-            return;
-        }
-        if a == Help {
-            MessageBoxW(hwnd,wide(self.e.tr("Drop audio or press Ctrl+O. Drag across the waveform to select. Space plays or pauses, Esc stops, R records. Use + / − to zoom around the cursor. Drag the overview to scroll. Mix uses every unmuted track. Project media stays in LocalAppData.","صدا را رها کنید یا Ctrl+O بزنید. برای انتخاب روی موج بکشید. فاصله برای پخش و مکث، Esc برای توقف و R برای ضبط است. برای جابه‌جایی، روی نمای پایین بکشید. فایل‌های پروژه در پوشه محلی برنامه می‌مانند.")).as_ptr(),wide("Voice Editor").as_ptr(),MB_OK);
-            return;
-        }
-        let path = if matches!(a, Save | Open | AddMusic | Load | Export | Mix) {
-            if matches!(a, Export | Mix) && self.e.p.is_empty() {
-                return;
-            }
-            match dialog(hwnd, a, self.e.fa) {
-                Ok(Some(p)) => Some(p),
-                Ok(None) => return,
-                Err(err) => {
-                    self.e.status = err.to_string();
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        self.e.act(a, path);
-    }
     unsafe fn paint(&mut self, h: HWND, print: HDC) {
         let mut ps = PAINTSTRUCT::default();
         let dc = if print.is_null() {
@@ -309,7 +267,7 @@ impl App {
         let mut r = RECT::default();
         GetClientRect(h, &mut r);
         let (w, height) = (r.right, r.bottom);
-        if w > 0 && height > 0 {
+        if w >= 500 && height > 0 {
             let mem = CreateCompatibleDC(dc);
             let bmp = CreateCompatibleBitmap(dc, w, height);
             let old = SelectObject(mem, bmp);
@@ -325,12 +283,15 @@ impl App {
             BitBlt(dc, 0, 0, w, height, mem, 0, 0, SRCCOPY);
             SelectObject(mem, old);
             if self.e.playing && !bmp.is_null() && print.is_null() {
-                let cursor = Canvas::new(dc, None, self.e.light).transport(&self.e, w, height);
+                let mut overlay = Canvas::new(dc, None, self.e.light);
+                let cursor = overlay.transport(&self.e, w, height);
+                let lane_cursor = overlay.timeline_cursor(&self.e, w, height);
                 self.backdrop = Some(Backdrop {
                     bitmap: bmp,
                     w,
                     height,
                     cursor,
+                    lane_cursor,
                 });
             } else {
                 self.backdrop = None;
@@ -342,9 +303,54 @@ impl App {
             EndPaint(h, &ps);
         }
     }
-    unsafe fn event(&mut self, h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    fn drag_to(&mut self, hit: Hit, x: i32) {
+        if matches!(hit.0, MoveTrack(_)) {
+            self.e.move_track_to(x);
+        } else {
+            self.e.drag(
+                hit.0,
+                (x - hit.1) as f32 / hit.3.max(1) as f32,
+                &mut self.anchor,
+            );
+        }
+    }
+    fn finish_drag(&mut self) {
+        if let Some(hit) = self.drag.take() {
+            if matches!(hit.0, MoveTrack(_)) {
+                self.e.finish_track_move();
+            }
+            if matches!(hit.0, Gain | TrackGain(_)) && self.anchor.is_some() {
+                self.e.changed(false);
+            }
+        }
+        self.anchor = None;
+    }
+    unsafe fn event(
+        &mut self,
+        h: HWND,
+        msg: u32,
+        w: WPARAM,
+        l: LPARAM,
+        command: &mut Option<Act>,
+    ) -> Option<LRESULT> {
         let x = l as i16 as i32;
         let y = (l >> 16) as i16 as i32;
+        if self.drag.is_some()
+            && matches!(
+                msg,
+                WM_KEYDOWN
+                    | WM_CLOSE
+                    | WM_DROPFILES
+                    | WM_LBUTTONDOWN
+                    | WM_MOUSEWHEEL
+                    | WM_CANCELMODE
+            )
+        {
+            self.finish_drag();
+            if GetCapture() == h {
+                ReleaseCapture();
+            }
+        }
         match msg {
             WM_PRINTCLIENT => {
                 self.paint(h, w as HDC);
@@ -356,32 +362,34 @@ impl App {
             }
             WM_TIMER => {
                 let active = self.e.playing && !self.e.analyzing;
+                let cached = self.e.lane_peaks.len();
                 let dirty = self.e.poll() || self.hover_at.is_some();
                 if self.motion() >= 1. {
                     self.hover_at = None;
                 }
-                if active && self.e.playing && !self.closing && IsIconic(h) == 0 {
+                if active
+                    && cached == self.e.lane_peaks.len()
+                    && self.e.playing
+                    && !self.closing
+                    && IsIconic(h) == 0
+                {
                     if let Some(bg) = self.backdrop.as_mut() {
                         let dc = GetDC(h);
+                        let bottom = wave_bottom(bg.height, self.e.p.len());
+                        let mem = CreateCompatibleDC(dc);
+                        let old = SelectObject(mem, bg.bitmap);
                         if let Some(x) = bg.cursor {
-                            let mem = CreateCompatibleDC(dc);
-                            let old = SelectObject(mem, bg.bitmap);
-                            BitBlt(
-                                dc,
-                                x - 9,
-                                209,
-                                21,
-                                bg.height - 383,
-                                mem,
-                                x - 9,
-                                209,
-                                SRCCOPY,
-                            );
-                            SelectObject(mem, old);
-                            DeleteDC(mem);
+                            BitBlt(dc, x - 9, 209, 21, bottom - 207, mem, x - 9, 209, SRCCOPY);
                         }
-                        bg.cursor =
-                            Canvas::new(dc, None, self.e.light).transport(&self.e, bg.w, bg.height);
+                        if let Some(x) = bg.lane_cursor {
+                            let y = bottom + 29;
+                            BitBlt(dc, x, y, 2, bg.height - 180 - y, mem, x, y, SRCCOPY);
+                        }
+                        SelectObject(mem, old);
+                        DeleteDC(mem);
+                        let mut overlay = Canvas::new(dc, None, self.e.light);
+                        bg.cursor = overlay.transport(&self.e, bg.w, bg.height);
+                        bg.lane_cursor = overlay.timeline_cursor(&self.e, bg.w, bg.height);
                         ReleaseDC(h, dc);
                         return Some(0);
                     }
@@ -431,25 +439,48 @@ impl App {
                 self.hover = hover;
                 if msg == WM_LBUTTONDOWN {
                     if let Some(b) = hit {
-                        if matches!(b.0, Wave | Overview | Volume | Level | Gain | Eq(_)) {
+                        if matches!(
+                            b.0,
+                            Wave | Overview
+                                | Volume
+                                | Level
+                                | Gain
+                                | TrackGain(_)
+                                | MoveTrack(_)
+                                | Eq(_)
+                        ) {
+                            if b.0 != Volume && (self.e.busy || self.e.recording) {
+                                return Some(0);
+                            }
+                            if let MoveTrack(i) = b.0 {
+                                let mut rect = RECT::default();
+                                GetClientRect(h, &mut rect);
+                                self.e.begin_track_move(
+                                    i,
+                                    x,
+                                    timeline_width(rect.right),
+                                    GetKeyState(VK_SHIFT as i32) < 0,
+                                );
+                            }
                             self.drag = Some(b);
                             self.anchor = None;
                             SetCapture(h);
                         } else {
-                            self.action(h, b.0)
+                            *command = Some(b.0)
                         }
                     }
                 }
                 if let Some(b) = self.drag {
-                    self.e
-                        .drag(b.0, (x - b.1) as f32 / b.3.max(1) as f32, &mut self.anchor)
+                    self.drag_to(b, x);
                 }
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
-                if self.drag.is_some_and(|b| b.0 == Gain) {
-                    self.e.changed(false)
+                if msg == WM_LBUTTONUP {
+                    if let Some(b) = self.drag {
+                        self.drag_to(b, x);
+                    }
                 }
-                self.drag = None;
+                self.finish_drag();
                 if msg == WM_LBUTTONUP {
                     ReleaseCapture();
                 }
@@ -461,18 +492,20 @@ impl App {
                 let mut p = POINT { x, y };
                 ScreenToClient(h, &mut p);
                 let d = if (w >> 16) as i16 > 0 { -1 } else { 1 };
-                self.action(
-                    h,
-                    if p.x < sidebar && p.y >= 356 {
-                        Scroll(d)
-                    } else if p.x < sidebar {
-                        Files(d)
-                    } else if d < 0 {
-                        In
-                    } else {
-                        Out
-                    },
-                );
+                *command = Some(if p.x < sidebar && p.y >= 356 {
+                    Scroll(d)
+                } else if p.x < sidebar {
+                    Files(d)
+                } else if !self.e.p.is_empty()
+                    && p.y > wave_bottom(bounds.bottom, self.e.p.len())
+                    && p.y < bounds.bottom - 176
+                {
+                    TimelineScroll(d)
+                } else if d < 0 {
+                    In
+                } else {
+                    Out
+                });
             }
             WM_KEYDOWN => {
                 let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
@@ -493,6 +526,8 @@ impl App {
                     }
                 } else {
                     match w {
+                        13 if self.e.fx.is_some() && self.e.playing => Stop,
+                        13 if self.e.fx.is_some() => Preview,
                         32 if self.e.recording => Stop,
                         32 if self.e.playing => Pause,
                         32 => Play,
@@ -508,12 +543,18 @@ impl App {
                         _ => return None,
                     }
                 };
-                self.action(h, a)
+                *command = Some(a)
             }
             _ => return None,
         }
         let mut bounds = RECT::default();
         GetClientRect(h, &mut bounds);
+        self.e.timeline_first = self.e.timeline_first.min(
+            self.e
+                .p
+                .len()
+                .saturating_sub(timeline_rows(bounds.bottom, self.e.p.len())),
+        );
         self.e.scroll = self
             .e
             .scroll
@@ -522,6 +563,60 @@ impl App {
         Some(0)
     }
 }
+unsafe fn action(hwnd: HWND, mut a: Act) {
+    if let Menu(i) = a {
+        let items = entries(i);
+        let m = APP.with(|app| make_menu(&app.borrow().e, &items));
+        if m.is_null() {
+            APP.with(|app| app.borrow_mut().e.status = std::io::Error::last_os_error().to_string());
+            return;
+        }
+        let mut pt = POINT {
+            x: 211 + 76 * i as i32,
+            y: 48,
+        };
+        ClientToScreen(hwnd, &mut pt);
+        let choice = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, null());
+        DestroyMenu(m);
+        if choice <= 0 {
+            return;
+        }
+        let Some(item) = items.get(choice as usize - 1) else {
+            return;
+        };
+        a = item.0;
+    }
+    if a == Panel {
+        return;
+    }
+    if let Some(reason) = APP.with(|app| app.borrow().e.unavailable(a)) {
+        APP.with(|app| app.borrow_mut().e.status = reason.into());
+        return;
+    }
+    let fa = APP.with(|app| app.borrow().e.fa);
+    if a == Help {
+        MessageBoxW(hwnd,wide(if !fa { "Drop audio or press Ctrl+O. Drag across the waveform to select. Space plays or pauses, Esc stops, R records. Use + / − to zoom around the cursor. Drag the overview to scroll. Mix uses every unmuted track. Project media stays in LocalAppData." } else { "صدا را رها کنید یا Ctrl+O بزنید. برای انتخاب روی موج بکشید. فاصله برای پخش و مکث، Esc برای توقف و R برای ضبط است. برای جابه‌جایی، روی نمای پایین بکشید. فایل‌های پروژه در پوشه محلی برنامه می‌مانند." }).as_ptr(),wide("Voice Editor").as_ptr(),MB_OK);
+        return;
+    }
+    let path = if matches!(a, Save | Open | AddMusic | Load | Export | Mix) {
+        match dialog(hwnd, a, fa) {
+            Ok(Some(paths)) if matches!(a, Open | AddMusic) => {
+                APP.with(|app| app.borrow_mut().e.import_files(paths, a == AddMusic));
+                return;
+            }
+            Ok(Some(paths)) => paths.into_iter().next(),
+            Ok(None) => return,
+            Err(err) => {
+                APP.with(|app| app.borrow_mut().e.status = err.to_string());
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    APP.with(|app| app.borrow_mut().e.act(a, path));
+}
+
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_DESTROY => {
@@ -540,11 +635,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_ERASEBKGND => return 1,
         _ => (),
     }
+    let mut command = None;
     if let Some(r) = APP.with(|a| {
         a.try_borrow_mut()
             .ok()
-            .and_then(|mut app| app.event(h, msg, w, l))
+            .and_then(|mut app| app.event(h, msg, w, l, &mut command))
     }) {
+        if let Some(a) = command {
+            action(h, a);
+            InvalidateRect(h, null(), 0);
+        }
         return r;
     }
     DefWindowProcW(h, msg, w, l)

@@ -34,7 +34,7 @@ pub fn fresh() -> PathBuf {
         ID.fetch_add(1, Ordering::Relaxed)
     ))
 }
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq, Hash)]
 pub struct Clip {
     pub path: PathBuf,
     pub start: u64,
@@ -119,21 +119,24 @@ pub struct Mixer {
     bed: Vec<f32>,
     envelope: f32,
 }
+pub fn mix_end(tracks: &[Track]) -> u64 {
+    let voice_end = tracks
+        .iter()
+        .filter(|t| !t.background && !t.mute && t.len() > 0)
+        .map(|t| t.offset + t.len())
+        .max();
+    voice_end.unwrap_or_else(|| {
+        tracks
+            .iter()
+            .filter(|t| !t.mute)
+            .map(|t| t.offset + t.len())
+            .max()
+            .unwrap_or_default()
+    })
+}
 impl Mixer {
     pub fn new(tracks: Project) -> Self {
-        let voice_end = tracks
-            .iter()
-            .filter(|t| !t.background && !t.mute && t.len() > 0)
-            .map(|t| t.offset + t.len())
-            .max();
-        let end = voice_end.unwrap_or_else(|| {
-            tracks
-                .iter()
-                .filter(|t| !t.mute)
-                .map(|t| t.offset + t.len())
-                .max()
-                .unwrap_or_default()
-        });
+        let end = mix_end(&tracks);
         Self {
             files: (0..tracks.len()).map(|_| None).collect(),
             tracks,
@@ -142,6 +145,11 @@ impl Mixer {
             buf: vec![],
             bed: vec![],
             envelope: 0.,
+        }
+    }
+    pub fn update_gains(&mut self, gains: impl Iterator<Item = f32>) {
+        for (track, gain) in self.tracks.iter_mut().zip(gains) {
+            track.gain = gain;
         }
     }
     pub fn read(&mut self, out: &mut [f32]) -> R<usize> {

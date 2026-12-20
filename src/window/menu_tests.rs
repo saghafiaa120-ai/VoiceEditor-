@@ -103,3 +103,35 @@ fn menu_state_and_file_types() {
         assert_ne!(dialog_title(a, false), dialog_title(a, true))
     }
 }
+
+#[test]
+fn ctrl_z_dispatches_undo() {
+    unsafe {
+        // This message-only window and keyboard state belong to the test thread.
+        let hwnd = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        let mut keys = [0u8; 256];
+        assert_ne!(GetKeyboardState(keys.as_mut_ptr()), 0);
+        let mut pressed = keys;
+        pressed[VK_CONTROL as usize] = 0x80;
+        assert_ne!(SetKeyboardState(pressed.as_ptr()), 0);
+        let mut command = None;
+        App::default().event(hwnd, WM_KEYDOWN, b'Z' as usize, 0, &mut command);
+        SetKeyboardState(keys.as_ptr());
+        DestroyWindow(hwnd);
+        assert_eq!(command, Some(Undo));
+    }
+}

@@ -31,6 +31,24 @@ fn spectrum(samples: &[f32]) -> [u8; 64] {
         ((a.hypot(b) + 0.001).log10() * 50. + 150.) as u8
     })
 }
+pub fn track_overview(t: &Track, id: u64, buf: &mut [f32]) -> R<Vec<[f32; 2]>> {
+    let mut overview = vec![[0f32; 2]; 2048];
+    let mut m = Mixer::new(vec![t.region(0, t.len())]);
+    while m.pos < m.end {
+        if GENERATION.load(Ordering::Relaxed) != id {
+            return Ok(Vec::new());
+        }
+        let pos = m.pos;
+        let n = m.read(buf)?;
+        for (i, p) in buf[..n * 2].as_chunks::<2>().0.iter().enumerate() {
+            let peak = &mut overview[((pos + i as u64) * 2048 / m.end) as usize];
+            for j in 0..2 {
+                peak[j] = peak[j].max(p[j].abs());
+            }
+        }
+    }
+    Ok(overview)
+}
 pub fn analyze(
     t: Track,
     start: u64,
@@ -45,21 +63,7 @@ pub fn analyze(
     };
     let mut buf = vec![0.; 32768];
     if v.overview.is_empty() {
-        v.overview.resize(2048, [0.; 2]);
-        let mut m = Mixer::new(vec![t.region(0, t.len())]);
-        while m.pos < m.end {
-            if GENERATION.load(Ordering::Relaxed) != id {
-                return Ok(v);
-            }
-            let pos = m.pos;
-            let n = m.read(&mut buf)?;
-            for (i, p) in buf[..n * 2].as_chunks::<2>().0.iter().enumerate() {
-                let peak = &mut v.overview[((pos + i as u64) * 2048 / m.end) as usize];
-                for j in 0..2 {
-                    peak[j] = peak[j].max(p[j].abs());
-                }
-            }
-        }
+        v.overview = track_overview(&t, id, &mut buf)?;
     }
     if !spec && start == 0 && span == t.len() {
         v.peaks = v.overview.clone();

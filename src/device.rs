@@ -12,6 +12,7 @@ pub struct Transport {
     pub frame: AtomicU64,
     pub peak: [AtomicU32; 2],
     pub volume: AtomicU32,
+    pub gains: Vec<AtomicU32>,
 }
 impl Default for Transport {
     fn default() -> Self {
@@ -21,6 +22,7 @@ impl Default for Transport {
             frame: 0.into(),
             peak: [0.into(), 0.into()],
             volume: 100.into(),
+            gains: Vec::new(),
         }
     }
 }
@@ -36,8 +38,9 @@ fn check(n: u32) -> R<()> {
 const FRAMES: usize = 2048;
 const COUNT: usize = 5;
 // Each prepared header and its PCM storage stay fixed until reset and unprepare.
-pub fn stream(input: bool, p: Project, state: &Transport) -> R<Option<Track>> {
+pub fn stream(input: bool, p: Project, start: u64, state: &Transport) -> R<Option<Track>> {
     let mut mix = Mixer::new(p);
+    mix.pos = start.min(mix.end);
     let path = fresh();
     let mut file = if input {
         Some(io::BufWriter::new(std::fs::File::create(&path)?))
@@ -138,6 +141,7 @@ pub fn stream(input: bool, p: Project, state: &Transport) -> R<Option<Track>> {
                         h.dwBytesRecorded = 0;
                     }
                 } else {
+                    mix.update_gains(state.gains.iter().map(|g| f32::from_bits(g.load(Relaxed))));
                     let n = mix.read(&mut tmp)?;
                     if n > 0 {
                         let gain = state.volume.load(Relaxed) as f32 * 327.67;

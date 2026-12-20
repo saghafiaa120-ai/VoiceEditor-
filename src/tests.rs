@@ -180,6 +180,43 @@ fn workspace() -> R<()> {
     };
     let song = Temp(fresh().with_extension("wav"));
     export(vec![e.p[0].region(0, 12000)], &song.0)?;
+    e.import_files(vec![song.0.clone(), song.0.clone()], true);
+    assert!(e.busy && e.processing == Act::AddMusic);
+    wait(&mut e);
+    assert_eq!(e.p.len(), 3);
+    assert!(e.p[1..].iter().all(|t| t.background && t.duck));
+    e.state
+        .volume
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    e.act(Act::Play, None);
+    assert!(e.mix && e.playing);
+    let initial = e.p.clone();
+    let mut gain_drag = None;
+    e.drag(Act::TrackGain(1), 0.3, &mut gain_drag);
+    e.drag(Act::TrackGain(1), 0.4, &mut gain_drag);
+    assert!(e.playing);
+    assert_eq!(
+        f32::from_bits(e.state.gains[1].load(std::sync::atomic::Ordering::Relaxed)),
+        0.8
+    );
+    assert_eq!(e.p[2], initial[2]);
+    e.changed(false);
+    e.act(Act::Stop, None);
+    wait(&mut e);
+    e.begin_track_move(2, 300, 500, true);
+    e.move_track_to(311);
+    e.move_track_to(325);
+    e.finish_track_move();
+    assert_eq!(e.p[2].offset, RATE * 25 / 1000);
+    assert_eq!(e.p[0], initial[0]);
+    assert_eq!(load(&dir().join("autosave.ve"))?, e.p);
+    e.act(Act::Undo, None);
+    assert_eq!(e.p[2].offset, 0);
+    assert_eq!(e.p[1].gain, 0.8);
+    e.act(Act::Undo, None);
+    assert_eq!(e.p, initial);
+    e.act(Act::Undo, None);
+    assert_eq!(e.p.len(), 1);
     e.act(Act::AddMusic, Some(song.0.clone()));
     wait(&mut e);
     assert_eq!(e.idx, 1);
@@ -217,8 +254,33 @@ fn workspace() -> R<()> {
     wait(&mut e);
     assert_eq!(e.len(), 48000);
     e.act(Act::Effect(7), None);
+    e.act(Act::LevelStep(-1), None);
+    let level = e.level;
+    e.act(Act::Cancel, None);
+    e.act(Act::Effect(7), None);
+    assert_eq!(e.level, level);
+    e.a = 12000;
+    e.b = 36000;
+    e.cursor = e.a;
+    let before = e.p.clone();
+    e.act(Act::Preview, None);
+    assert!(e.busy && e.processing == Act::Preview);
+    for _ in 0..1000 {
+        e.poll();
+        if e.playing {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(e.playing);
+    assert_eq!(e.p, before);
     e.act(Act::Apply, None);
     wait(&mut e);
+    assert_ne!(e.p, before);
+    e.act(Act::Undo, None);
+    assert_eq!(e.p, before);
+    assert_eq!((e.a, e.b, e.cursor), (12000, 36000, 12000));
+    e.act(Act::Redo, None);
     assert_ne!(e.p, load(&project.0)?);
     let _edited = Temp(e.p[0].clips[0].path.clone());
     e.act(Act::Clear, None);
@@ -282,7 +344,6 @@ fn button_layout() {
                     Act::Listen,
                     Act::Mix,
                     Act::Play,
-                    Act::Stop,
                     Act::Record,
                     Act::Export,
                     Act::Save,
@@ -296,6 +357,18 @@ fn button_layout() {
                 ] {
                     assert!(seen.contains(&a), "{a:?}")
                 }
+                let &Hit(_, x, y, width, height) =
+                    c.hits.iter().find(|r| r.0 == Act::Play).unwrap();
+                assert!(!seen.contains(&Act::Stop));
+                e.playing = true;
+                c.hits.clear();
+                c.draw(&e, w, h, null_mut());
+                assert!(c
+                    .hits
+                    .iter()
+                    .any(|r| r.0 == Act::Stop && r.contains(x + width / 2, y + height / 2)));
+                assert!(!c.hits.iter().any(|r| r.0 == Act::Play));
+                e.playing = false;
                 e.fx = Some(1);
                 c.hits.clear();
                 c.draw(&e, w, h, null_mut());
@@ -364,7 +437,7 @@ fn devices() -> R<()> {
         assert_eq!(e.p, before);
     }
     let state = Transport::default();
-    stream(false, vec![t], &state)?;
+    stream(false, vec![t], 0, &state)?;
     assert_eq!(state.frame.load(std::sync::atomic::Ordering::Relaxed), RATE);
     let state = Transport::default();
     let rec = std::thread::scope(|s| {
@@ -377,7 +450,7 @@ fn devices() -> R<()> {
             }
             state.stop.store(true, std::sync::atomic::Ordering::Relaxed)
         });
-        stream(true, vec![], &state)
+        stream(true, vec![], 0, &state)
     })?
     .unwrap();
     let _temp = Temp(rec.clips[0].path.clone());
