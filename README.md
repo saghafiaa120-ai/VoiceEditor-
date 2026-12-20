@@ -27,6 +27,10 @@ Use + Music or Ctrl+B to import a background track. It starts at 25% gain with A
 - Space plays or pauses, Esc stops, R records into a new track. Use M to audition the mix, S for the spectrum, +/− to zoom, 0 to fit. Drag the lower overview to pan. The mouse wheel scrolls the sidebar or zooms the waveform.
 - Choose any effect and adjust its amount. Preview renders the chosen range before playing. Stop playback before applying. Click the scope button to switch between selection and entire file. Deep and High shift up to an octave. Pitch shift spans approximately ±12 semitones. Speed changes pitch, Tempo preserves it. EQ uses three bands scaled by the amount. Normalize targets a fraction of full scale. Reverse blends backward and forward audio. Noise removal uses adaptive FFT denoising. Reverb uses a short multitap echo. Tails stop at the selection boundary. Speed, tempo and silence removal can change duration.
 
+## Fonts
+
+The interface embeds Vazirmatn 33.003 (Regular and SemiBold) for both Persian and Latin text, so labels do not depend on fonts installed on the system. Icons use Segoe MDL2 Assets included with Windows 10/11. Vazirmatn is licensed under the SIL Open Font License 1.1; see `assets/fonts/Vazirmatn-OFL.txt`.
+
 ## Storage and recovery
 
 Ctrl+S saves a local .ve project. File → Open project restores it. The last session automatically reopens on startup. The original source is unchanged unless explicitly overwritten on export. Projects reference immutable stereo 48 kHz float32 media in `%LOCALAPPDATA%\VoiceEditor`. Back up this directory with the project. Removing it breaks project links. Rendered edits and closed tracks may retain files there. Allow about 1.38 GB per hour of decoded audio and additional disk space for renders and exports. Use one instance per session. Undo history and the clipboard are session-only.

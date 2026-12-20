@@ -5,8 +5,37 @@ use crate::{
     },
     fx,
 };
-use std::{collections::HashMap, ptr::null_mut, sync::atomic::Ordering::Relaxed};
+use std::{
+    collections::HashMap,
+    ptr::null_mut,
+    sync::{atomic::Ordering::Relaxed, OnceLock},
+};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+const UI_FONT: &str = "Vazirmatn";
+const UI_FONT_SEMIBOLD: &str = "Vazirmatn SemiBold";
+const ICON_FONT: &str = "Segoe MDL2 Assets";
+const FALLBACK_UI_FONT: &str = "Segoe UI";
+const FALLBACK_FA_FONT: &str = "Tahoma";
+const EMBEDDED_FONTS: [&[u8]; 2] = [
+    include_bytes!("../assets/fonts/Vazirmatn-Regular.ttf"),
+    include_bytes!("../assets/fonts/Vazirmatn-SemiBold.ttf"),
+];
+static UI_FONTS_READY: OnceLock<bool> = OnceLock::new();
+pub fn ui_fonts_ready() -> bool {
+    *UI_FONTS_READY.get_or_init(|| unsafe {
+        EMBEDDED_FONTS.iter().all(|font| {
+            let mut count = 0u32;
+            !AddFontMemResourceEx(
+                font.as_ptr().cast(),
+                font.len() as u32,
+                null_mut(),
+                &raw mut count,
+            )
+            .is_null()
+                && count > 0
+        })
+    })
+}
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -166,12 +195,19 @@ impl Canvas {
             .chars()
             .find(|c| c.is_alphabetic())
             .is_some_and(|c| ('\u{600}'..='\u{6ff}').contains(&c));
-        let key = if icon {
-            -size
+        let key = if icon { -size } else { size };
+        let face = if icon {
+            ICON_FONT
+        } else if ui_fonts_ready() {
+            if size >= 19 {
+                UI_FONT_SEMIBOLD
+            } else {
+                UI_FONT
+            }
         } else if fa {
-            size + 100
+            FALLBACK_FA_FONT
         } else {
-            size
+            FALLBACK_UI_FONT
         };
         unsafe {
             let f = *self.fonts.entry(key).or_insert_with(|| {
@@ -189,14 +225,7 @@ impl Canvas {
                     CLIP_DEFAULT_PRECIS as u32,
                     ANTIALIASED_QUALITY as u32,
                     0,
-                    wide(if icon {
-                        "Segoe MDL2 Assets"
-                    } else if fa {
-                        "Tahoma"
-                    } else {
-                        "Segoe UI"
-                    })
-                    .as_ptr(),
+                    wide(face).as_ptr(),
                 )
             });
             let old = SelectObject(self.dc, f);
@@ -341,8 +370,16 @@ impl Canvas {
             );
         }
         if e.p.len() > rows {
-            self.btn(Hit(TimelineScroll(-1), w - 153, y + 2, 30, 26), "↑", false);
-            self.btn(Hit(TimelineScroll(1), w - 119, y + 2, 30, 26), "↓", false);
+            self.btn(
+                Hit(TimelineScroll(-1), w - 153, y + 2, 30, 26),
+                "\u{e70e}",
+                false,
+            );
+            self.btn(
+                Hit(TimelineScroll(1), w - 119, y + 2, 30, 26),
+                "\u{e70d}",
+                false,
+            );
         }
         self.label(
             w - 86,
@@ -578,7 +615,7 @@ impl Canvas {
         );
         self.btn(
             Hit(Export, w - 130, 59, 105, 56),
-            tr("↑  Export", "خروجی"),
+            tr("Export", "خروجی"),
             true,
         );
         self.rect(12, 136, l - 23, 210, 26, self.panel);
@@ -1169,7 +1206,7 @@ impl Canvas {
                 if e.playing {
                     tr("Stop", "توقف")
                 } else {
-                    tr("Preview · Enter", "پیش‌شنیدن  ↵")
+                    tr("Preview · Enter", "پیش‌شنیدن · Enter")
                 },
                 false,
             );

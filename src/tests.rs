@@ -457,3 +457,55 @@ fn devices() -> R<()> {
     assert!(rec.len() > 0);
     Ok(())
 }
+#[test]
+fn bundled_ui_font_covers_persian_and_english() {
+    assert!(ui_fonts_ready());
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        for (face, weight, text) in [
+            ("Vazirmatn", 400, "Voice Editor 0123456789"),
+            ("Vazirmatn SemiBold", 600, "فارسی و انگلیسی"),
+        ] {
+            let f = CreateFontW(
+                -18,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_TT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                ANTIALIASED_QUALITY as u32,
+                0,
+                wide(face).as_ptr(),
+            );
+            assert!(!f.is_null());
+            let old = SelectObject(dc, f);
+            let mut buf = [0u16; 64];
+            let n = GetTextFaceW(dc, buf.len() as i32, buf.as_mut_ptr());
+            assert!(n > 0);
+            let actual = String::from_utf16_lossy(&buf[..(n as usize).saturating_sub(1)]);
+            assert_eq!(actual, face);
+            let chars: Vec<u16> = text.encode_utf16().collect();
+            let mut glyphs = vec![0u16; chars.len()];
+            let count = GetGlyphIndicesW(
+                dc,
+                chars.as_ptr(),
+                chars.len() as i32,
+                glyphs.as_mut_ptr(),
+                GGI_MARK_NONEXISTING_GLYPHS,
+            );
+            assert_eq!(count as usize, glyphs.len());
+            assert!(
+                glyphs.iter().all(|&g| g != 0xffff),
+                "{face} is missing a glyph in {text}"
+            );
+            SelectObject(dc, old);
+            DeleteObject(f);
+        }
+        DeleteDC(dc);
+    }
+}
